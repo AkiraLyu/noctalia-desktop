@@ -40,11 +40,19 @@ cmake --install build --prefix /usr/local
 | `--daemon` | 无窗口时保持进程常驻 |
 | `--quit` | 通知正在运行的主实例保存图标位置并退出 |
 
-## 配置与 DBus 接口
+## 配置、快捷键与主题联动
 
 配置文件位于 `$XDG_CONFIG_HOME/noctalia-desktop/<profile>/settings.conf`，各输出图标坐标保存于同目录的 `desktop-items-<output>.conf`。程序注册独立会话总线服务 `org.noctalia.Desktop`（对象路径 `/Desktop`），不占用 `org.pcmanfm.PCManFM` 或 `org.freedesktop.FileManager1`，可与系统已安装的 `pcmanfm-qt` 并行共存。
 
-Noctalia 桌面小组件同样运行在 `bottom` 层（命名空间为 `noctalia-desktop-widget-*`）。若合成器将晚启动的 `noctalia-desktop` 置于小组件之上，可在合成器规则中将命名空间 `noctalia-desktop` 固定在小组件之下，或在配置 `[Wayland]` 中调整 `Layer`。桌面右键菜单在检测到 `$XDG_RUNTIME_DIR/noctalia-$WAYLAND_DISPLAY.sock` 或 `noctalia` 命令时，会直接提供壁纸选择（`panel-open wallpaper`）与桌面小组件编辑（`desktop-widgets-edit`）入口。
+默认桌面交互对齐 macOS Finder 习惯：按 `Return` / `Enter` 或延迟单击已选中项的文件名标签触发内联重命名（自动选中不含扩展名的文件名主干），按 `Ctrl+O` 或双击打开项目，按 `Ctrl+I` / `Alt+Return` 查看属性，按 `Space` 切换快速预览（优先调用 `QuickLookCommand`、其次自动探测 `sushi` / `gloobus-preview`，缺失时使用内置轻量图片/文本/元数据预览窗）。上述行为与 `!` 未信任角标显示均可在偏好设置中调整。
+
+当 `FollowNoctaliaTheme=true` 时，程序会通过 Noctalia IPC（`theme-mode-get`）与 `~/.local/state/noctalia/settings.toml` 监听暗亮模式，并自动监视以下配色文件以热更新选中胶囊高亮色与框选色（兼容 `noctalia theme --both` / 单模式 JSON 与 `pywal` 格式）：
+
+```bash
+noctalia theme /path/to/wallpaper.png --both -o ~/.config/noctalia-desktop/colors.json
+```
+
+未提供 JSON 文件时，按自定义 `AccentColor` 与当前 Qt 系统调色板顺序回退。Noctalia 桌面小组件同样运行在 `bottom` 层（命名空间为 `noctalia-desktop-widget-*`）。若合成器将晚启动的 `noctalia-desktop` 置于小组件之上，可在合成器规则中将命名空间 `noctalia-desktop` 固定在小组件之下，或在配置 `[Wayland]` 中调整 `Layer`。桌面右键菜单在检测到 `$XDG_RUNTIME_DIR/noctalia-$WAYLAND_DISPLAY.sock` 或 `noctalia` 命令时，会直接提供壁纸选择（`panel-open wallpaper`）与桌面小组件编辑（`desktop-widgets-edit`）入口。
 
 ## 许可证
 

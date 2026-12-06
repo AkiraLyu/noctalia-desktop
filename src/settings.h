@@ -142,6 +142,9 @@ public:
     bool returnKeyRenames() const { return returnKeyRenames_; }
     void setReturnKeyRenames(bool value) { returnKeyRenames_ = value; }
 
+    bool clickLabelToRename() const { return clickLabelToRename_; }
+    void setClickLabelToRename(bool value) { clickLabelToRename_ = value; }
+
     // [Desktop]
     QFont desktopFont() const { return desktopFont_; }
     void setDesktopFont(const QFont& font) { desktopFont_ = font; }
@@ -151,6 +154,24 @@ public:
 
     QColor desktopShadowColor() const { return desktopShadowColor_; }
     void setDesktopShadowColor(const QColor& color) { desktopShadowColor_ = color; }
+
+    QColor desktopAccentColor() const { return desktopAccentColor_; }
+    void setDesktopAccentColor(const QColor& color) { desktopAccentColor_ = color; }
+
+    bool followNoctaliaTheme() const { return followNoctaliaTheme_; }
+    void setFollowNoctaliaTheme(bool follow) { followNoctaliaTheme_ = follow; }
+
+    QString themePalettePath() const { return themePalettePath_; }
+    void setThemePalettePath(const QString& path) { themePalettePath_ = path.trimmed(); }
+
+    int maxLabelLines() const { return maxLabelLines_; }
+    void setMaxLabelLines(int lines);
+
+    bool showUntrustedBadge() const { return showUntrustedBadge_; }
+    void setShowUntrustedBadge(bool show) { showUntrustedBadge_ = show; }
+
+    bool showSymlinkBadge() const { return showSymlinkBadge_; }
+    void setShowSymlinkBadge(bool show) { showSymlinkBadge_ = show; }
 
     int desktopIconSize() const { return desktopIconSize_; }
     void setDesktopIconSize(int size);
@@ -277,12 +298,19 @@ private:
     bool quickExec_;
     bool selectNewFiles_;
     bool returnKeyRenames_;
+    bool clickLabelToRename_;
 
     // [Desktop]
     QStringList screenNames_;
     QFont desktopFont_;
     QColor desktopFgColor_;
     QColor desktopShadowColor_;
+    QColor desktopAccentColor_;
+    bool followNoctaliaTheme_;
+    QString themePalettePath_;
+    int maxLabelLines_;
+    bool showUntrustedBadge_;
+    bool showSymlinkBadge_;
     int desktopIconSize_;
     QStringList desktopShortcuts_;
     bool desktopShowHidden_;

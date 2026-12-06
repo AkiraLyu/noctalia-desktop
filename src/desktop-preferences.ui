@@ -40,13 +40,50 @@
           <item row="0" column="1">
            <widget class="QComboBox" name="iconSize"/>
           </item>
+          <item row="1" column="0">
+           <widget class="QLabel" name="maxLabelLinesLabel">
+            <property name="text">
+             <string>Max label lines:</string>
+            </property>
+           </widget>
+          </item>
+          <item row="1" column="1">
+           <widget class="QSpinBox" name="maxLabelLines">
+            <property name="toolTip">
+             <string>2 lines by default (macOS Finder style with middle ellipsis).</string>
+            </property>
+            <property name="minimum">
+             <number>1</number>
+            </property>
+            <property name="maximum">
+             <number>4</number>
+            </property>
+            <property name="value">
+             <number>2</number>
+            </property>
+           </widget>
+          </item>
+          <item row="2" column="0" colspan="2">
+           <widget class="QCheckBox" name="showSymlinkBadge">
+            <property name="text">
+             <string>Show macOS-style alias arrow on symbolic links</string>
+            </property>
+           </widget>
+          </item>
+          <item row="3" column="0" colspan="2">
+           <widget class="QCheckBox" name="showUntrustedBadge">
+            <property name="text">
+             <string>Show warning badge (!) on untrusted .desktop launchers</string>
+            </property>
+           </widget>
+          </item>
          </layout>
         </widget>
        </item>
        <item>
         <widget class="QGroupBox" name="labelGroup">
          <property name="title">
-          <string>Label Text</string>
+          <string>Label &amp; Theme</string>
          </property>
          <layout class="QFormLayout" name="labelForm">
           <item row="0" column="0">
@@ -86,6 +123,61 @@
           <item row="2" column="1">
            <widget class="Fm::ColorButton" name="shadowColor"/>
           </item>
+          <item row="3" column="0" colspan="2">
+           <widget class="QCheckBox" name="followNoctaliaTheme">
+            <property name="toolTip">
+             <string>Automatically watch Noctalia palette JSON (colors.json) and light/dark mode changes.</string>
+            </property>
+            <property name="text">
+             <string>Follow Noctalia theme palette &amp;&amp; light/dark mode</string>
+            </property>
+           </widget>
+          </item>
+          <item row="4" column="0">
+           <widget class="QLabel" name="palettePathLabel">
+            <property name="text">
+             <string>Palette JSON:</string>
+            </property>
+           </widget>
+          </item>
+          <item row="4" column="1">
+           <layout class="QHBoxLayout" name="palettePathLayout">
+            <item>
+             <widget class="QLineEdit" name="themePalettePath">
+              <property name="placeholderText">
+               <string>Auto (~/.config/noctalia-desktop/colors.json)</string>
+              </property>
+             </widget>
+            </item>
+            <item>
+             <widget class="QPushButton" name="browsePalettePath">
+              <property name="text">
+               <string>Browse...</string>
+              </property>
+             </widget>
+            </item>
+           </layout>
+          </item>
+          <item row="5" column="0">
+           <widget class="QCheckBox" name="useCustomAccent">
+            <property name="text">
+             <string>Custom pill accent:</string>
+            </property>
+           </widget>
+          </item>
+          <item row="5" column="1">
+           <widget class="Fm::ColorButton" name="accentColor"/>
+          </item>
+          <item row="6" column="0" colspan="2">
+           <widget class="QLabel" name="themeStatusLabel">
+            <property name="text">
+             <string/>
+            </property>
+            <property name="wordWrap">
+             <bool>true</bool>
+            </property>
+           </widget>
+          </item>
          </layout>
         </widget>
        </item>
@@ -116,6 +208,16 @@
             </property>
             <property name="text">
              <string>Press Return to rename selected item (macOS style)</string>
+            </property>
+           </widget>
+          </item>
+          <item>
+           <widget class="QCheckBox" name="clickLabelToRename">
+            <property name="toolTip">
+             <string>Click the text label of an already-selected item to start inline rename after the double-click interval.</string>
+            </property>
+            <property name="text">
+             <string>Click selected item label to rename (delayed, macOS style)</string>
             </property>
            </widget>
           </item>
@@ -476,7 +578,7 @@
           <item row="2" column="1">
            <widget class="QLineEdit" name="quickLookEdit">
             <property name="placeholderText">
-             <string>Optional preview command (e.g. sushi, gloobus-preview)</string>
+             <string>Leave empty for sushi / built-in Quick Look dialog</string>
             </property>
            </widget>
           </item>

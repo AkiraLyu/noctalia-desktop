@@ -16,6 +16,7 @@
 #include "shellbridge.h"
 #include "xdgdir.h"
 
+#include <QDir>
 #include <QFileDialog>
 #include <QIcon>
 #include <QPushButton>
@@ -51,13 +52,32 @@ DesktopPreferencesDialog::DesktopPreferencesDialog(QWidget* parent, Qt::WindowFl
         }
     }
     ui_.iconSize->setCurrentIndex(selectedSizeIdx);
+    ui_.maxLabelLines->setValue(settings.maxLabelLines());
+    ui_.showSymlinkBadge->setChecked(settings.showSymlinkBadge());
+    ui_.showUntrustedBadge->setChecked(settings.showUntrustedBadge());
 
     ui_.font->setFont(settings.desktopFont());
     ui_.textColor->setColor(settings.desktopFgColor());
     ui_.shadowColor->setColor(settings.desktopShadowColor());
+    ui_.followNoctaliaTheme->setChecked(settings.followNoctaliaTheme());
+    ui_.themePalettePath->setText(settings.themePalettePath());
+    const bool hasCustomAccent = settings.desktopAccentColor().isValid();
+    ui_.useCustomAccent->setChecked(hasCustomAccent);
+    ui_.accentColor->setColor(
+        hasCustomAccent
+            ? settings.desktopAccentColor()
+            : static_cast<Application*>(qApp)->theme().accentColor);
+
+    connect(ui_.followNoctaliaTheme, &QCheckBox::toggled, this, &DesktopPreferencesDialog::updateThemeControlStates);
+    connect(ui_.useCustomAccent, &QCheckBox::toggled, this, &DesktopPreferencesDialog::updateThemeControlStates);
+    connect(ui_.browsePalettePath, &QPushButton::clicked, this, &DesktopPreferencesDialog::onBrowsePalettePathClicked);
+    updateThemeControlStates();
+    refreshThemeStatusLabel();
+
     ui_.showThumbnails->setChecked(settings.showThumbnails());
     ui_.singleClick->setChecked(settings.singleClick());
     ui_.returnKeyRenames->setChecked(settings.returnKeyRenames());
+    ui_.clickLabelToRename->setChecked(settings.clickLabelToRename());
 
     const bool hasNoctalia = NoctaliaBridge::isAvailable();
     ui_.openNoctaliaWallpaper->setEnabled(hasNoctalia);
@@ -163,6 +183,43 @@ void DesktopPreferencesDialog::onArrangeModeChanged(int index) {
     ui_.allSticky->setEnabled(mode != ArrangeMode::KeepSorted);
 }
 
+void DesktopPreferencesDialog::updateThemeControlStates() {
+    const bool follow = ui_.followNoctaliaTheme->isChecked();
+    ui_.themePalettePath->setEnabled(follow);
+    ui_.browsePalettePath->setEnabled(follow);
+    ui_.accentColor->setEnabled(ui_.useCustomAccent->isChecked());
+}
+
+void DesktopPreferencesDialog::refreshThemeStatusLabel() {
+    const auto* app = static_cast<Application*>(qApp);
+    if(!app) {
+        return;
+    }
+    const DesktopTheme& t = app->theme();
+    const QString modeStr = t.isDark ? tr("dark") : tr("light");
+    const QString file = app->themeManager().activePaletteFile();
+    if(!file.isEmpty()) {
+        ui_.themeStatusLabel->setText(
+            tr("Active theme: %1 (%2) — %3").arg(t.source, modeStr, file));
+    }
+    else {
+        ui_.themeStatusLabel->setText(
+            tr("Active theme: %1 (%2, accent %3)")
+                .arg(t.source, modeStr, t.accentColor.name(QColor::HexRgb)));
+    }
+}
+
+void DesktopPreferencesDialog::onBrowsePalettePathClicked() {
+    const QString path = QFileDialog::getOpenFileName(
+        this,
+        tr("Select Noctalia Palette JSON"),
+        ui_.themePalettePath->text().isEmpty() ? QDir::homePath() : ui_.themePalettePath->text(),
+        tr("JSON Files (*.json);;All Files (*)"));
+    if(!path.isEmpty()) {
+        ui_.themePalettePath->setText(path);
+    }
+}
+
 void DesktopPreferencesDialog::applySettings() {
     Settings& settings = static_cast<Application*>(qApp)->settings();
 
@@ -176,12 +233,19 @@ void DesktopPreferencesDialog::applySettings() {
     }
 
     settings.setDesktopIconSize(ui_.iconSize->currentData().toInt());
+    settings.setMaxLabelLines(ui_.maxLabelLines->value());
+    settings.setShowSymlinkBadge(ui_.showSymlinkBadge->isChecked());
+    settings.setShowUntrustedBadge(ui_.showUntrustedBadge->isChecked());
     settings.setDesktopFont(ui_.font->font());
     settings.setDesktopFgColor(ui_.textColor->color());
     settings.setDesktopShadowColor(ui_.shadowColor->color());
+    settings.setFollowNoctaliaTheme(ui_.followNoctaliaTheme->isChecked());
+    settings.setThemePalettePath(ui_.themePalettePath->text());
+    settings.setDesktopAccentColor(ui_.useCustomAccent->isChecked() ? ui_.accentColor->color() : QColor());
     settings.setShowThumbnails(ui_.showThumbnails->isChecked());
     settings.setSingleClick(ui_.singleClick->isChecked());
     settings.setReturnKeyRenames(ui_.returnKeyRenames->isChecked());
+    settings.setClickLabelToRename(ui_.clickLabelToRename->isChecked());
 
     settings.setLayoutAnchor(static_cast<LayoutAnchor>(ui_.layoutAnchor->currentData().toInt()));
     settings.setArrangeMode(static_cast<ArrangeMode>(ui_.arrangeMode->currentData().toInt()));
@@ -225,6 +289,7 @@ void DesktopPreferencesDialog::applySettings() {
 void DesktopPreferencesDialog::onApplyClicked() {
     applySettings();
     static_cast<Application*>(qApp)->updateDesktopsFromSettings(true);
+    refreshThemeStatusLabel();
 }
 
 void DesktopPreferencesDialog::accept() {

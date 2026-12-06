@@ -32,11 +32,14 @@ public:
 protected Q_SLOTS:
     void onApplyClicked();
     void onBrowseDesktopFolderClicked();
+    void onBrowsePalettePathClicked();
     void lockMargins(bool lock);
     void onArrangeModeChanged(int index);
+    void updateThemeControlStates();
 
 private:
     void setupDesktopFolderUi();
+    void refreshThemeStatusLabel();
     void applySettings();
 
     Ui::DesktopPreferencesDialog ui_;

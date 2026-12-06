@@ -25,7 +25,15 @@ public:
     static bool isCliAvailable();
     static bool isAvailable();
 
+    // Fire-and-forget IPC command dispatch (with CLI fallback when socket is unavailable).
     static bool sendCommand(const QString& command, const QString& callerCwd = QString());
+
+    // Bounded synchronous query over the local Noctalia Unix socket.
+    // Returns trimmed response text, or an empty string if Noctalia is unreachable or times out.
+    static QString queryCommand(const QString& command, int timeoutMs = 150, const QString& callerCwd = QString());
+
+    static QString queryThemeMode();
+    static QString queryColorScheme();
 
     static bool openWallpaperPicker();
     static bool openWidgetsEditor();

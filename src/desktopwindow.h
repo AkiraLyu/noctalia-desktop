@@ -14,10 +14,13 @@
 #include "desktopview.h"
 #include "launcher.h"
 #include "layoutengine.h"
+#include "thememanager.h"
 
 #include <QColor>
 #include <QHash>
+#include <QPersistentModelIndex>
 #include <QPoint>
+#include <QPointer>
 #include <QRect>
 #include <QString>
 #include <QStringList>
@@ -43,6 +46,8 @@ class ProxyFolderModel;
 
 namespace NoctaliaDesktop {
 
+class DesktopItemDelegate;
+class QuickLookDialog;
 class Settings;
 
 class DesktopWindow : public DesktopView {
@@ -53,6 +58,7 @@ public:
 
     void setForeground(const QColor& color);
     void setShadow(const QColor& color);
+    void applyTheme(const DesktopTheme& theme);
     void setDesktopFolder();
     void updateFromSettings(Settings& settings, bool allowShortcutRemoval = false);
 
@@ -116,8 +122,13 @@ protected Q_SLOTS:
     void updateTrashIcon();
     void onInlineRenaming(const QString& oldName, const QString& newName);
     void onDecidingDrop(bool accepted);
+    void onDesktopSelectionChanged();
+    void triggerPendingLabelRename();
 
 private:
+    void installDesktopDelegate();
+    void syncDelegateItemSize();
+    void cancelPendingLabelRename();
     QString positionsConfigFilePath() const;
     void loadItemPositions();
     void retrieveCustomPos();
@@ -165,6 +176,8 @@ private:
     Fm::FolderModel* model_;
     std::shared_ptr<Fm::Folder> folder_;
     Fm::FolderViewListView* listView_;
+    DesktopItemDelegate* delegate_;
+    QPointer<QuickLookDialog> quickLookDialog_;
     QHash<QString, QShortcut*> actionShortcuts_;
 
     QColor fgColor_;
@@ -186,8 +199,11 @@ private:
     QTimer* selectionTimer_;
     QTimer* positionSaveTimer_;
     QTimer* trashUpdateTimer_;
+    QTimer* labelRenameTimer_;
     GFileMonitor* trashMonitor_;
 
+    QPersistentModelIndex pendingRenameIndex_;
+    QPoint labelPressPos_;
     QRect dropRect_;
     QStringList filesToTrust_;
 };

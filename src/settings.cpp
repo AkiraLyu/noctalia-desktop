@@ -115,11 +115,18 @@ Settings::Settings()
       confirmTrash_(false),
       quickExec_(false),
       selectNewFiles_(false),
-      returnKeyRenames_(false),
+      returnKeyRenames_(true),
+      clickLabelToRename_(true),
       screenNames_(),
       desktopFont_(),
       desktopFgColor_(Qt::white),
-      desktopShadowColor_(QColor(0, 0, 0, 180)),
+      desktopShadowColor_(QColor(0, 0, 0, 195)),
+      desktopAccentColor_(),
+      followNoctaliaTheme_(true),
+      themePalettePath_(),
+      maxLabelLines_(2),
+      showUntrustedBadge_(false),
+      showSymlinkBadge_(true),
       desktopIconSize_(64),
       desktopShortcuts_(),
       desktopShowHidden_(false),
@@ -222,7 +229,8 @@ bool Settings::loadFile(const QString& filePath) {
     confirmTrash_ = s.value(QStringLiteral("ConfirmTrash"), false).toBool();
     setQuickExec(s.value(QStringLiteral("QuickExec"), false).toBool());
     selectNewFiles_ = s.value(QStringLiteral("SelectNewFiles"), false).toBool();
-    returnKeyRenames_ = s.value(QStringLiteral("ReturnKeyRenames"), false).toBool();
+    returnKeyRenames_ = s.value(QStringLiteral("ReturnKeyRenames"), true).toBool();
+    clickLabelToRename_ = s.value(QStringLiteral("ClickLabelToRename"), true).toBool();
     s.endGroup();
 
     s.beginGroup(QStringLiteral("Desktop"));
@@ -232,7 +240,14 @@ bool Settings::loadFile(const QString& filePath) {
     desktopFgColor_ = parseColorOrDefault(
         s.value(QStringLiteral("FgColor"), QStringLiteral("#ffffff")).toString(), Qt::white);
     desktopShadowColor_ = parseColorOrDefault(
-        s.value(QStringLiteral("ShadowColor"), QStringLiteral("#b4000000")).toString(), QColor(0, 0, 0, 180));
+        s.value(QStringLiteral("ShadowColor"), QStringLiteral("#c3000000")).toString(), QColor(0, 0, 0, 195));
+    const QString accentStr = s.value(QStringLiteral("AccentColor")).toString().trimmed();
+    desktopAccentColor_ = accentStr.isEmpty() ? QColor() : QColor::fromString(accentStr);
+    followNoctaliaTheme_ = s.value(QStringLiteral("FollowNoctaliaTheme"), true).toBool();
+    setThemePalettePath(s.value(QStringLiteral("ThemePalettePath")).toString());
+    setMaxLabelLines(s.value(QStringLiteral("MaxLabelLines"), 2).toInt());
+    showUntrustedBadge_ = s.value(QStringLiteral("ShowUntrustedBadge"), false).toBool();
+    showSymlinkBadge_ = s.value(QStringLiteral("ShowSymlinkBadge"), true).toBool();
     if(s.contains(QStringLiteral("Font"))) {
         desktopFont_.fromString(s.value(QStringLiteral("Font")).toString());
     }
@@ -330,12 +345,21 @@ bool Settings::saveFile(const QString& filePath) const {
     s.setValue(QStringLiteral("QuickExec"), quickExec_);
     s.setValue(QStringLiteral("SelectNewFiles"), selectNewFiles_);
     s.setValue(QStringLiteral("ReturnKeyRenames"), returnKeyRenames_);
+    s.setValue(QStringLiteral("ClickLabelToRename"), clickLabelToRename_);
     s.endGroup();
 
     s.beginGroup(QStringLiteral("Desktop"));
     s.setValue(QStringLiteral("ScreenNames"), screenNames_);
     s.setValue(QStringLiteral("FgColor"), desktopFgColor_.name(QColor::HexArgb));
     s.setValue(QStringLiteral("ShadowColor"), desktopShadowColor_.name(QColor::HexArgb));
+    s.setValue(
+        QStringLiteral("AccentColor"),
+        desktopAccentColor_.isValid() ? desktopAccentColor_.name(QColor::HexRgb) : QString());
+    s.setValue(QStringLiteral("FollowNoctaliaTheme"), followNoctaliaTheme_);
+    s.setValue(QStringLiteral("ThemePalettePath"), themePalettePath_);
+    s.setValue(QStringLiteral("MaxLabelLines"), maxLabelLines_);
+    s.setValue(QStringLiteral("ShowUntrustedBadge"), showUntrustedBadge_);
+    s.setValue(QStringLiteral("ShowSymlinkBadge"), showSymlinkBadge_);
     s.setValue(QStringLiteral("Font"), desktopFont_.toString());
     s.setValue(QStringLiteral("DesktopIconSize"), desktopIconSize_);
     s.setValue(QStringLiteral("DesktopShortcuts"), desktopShortcuts_);
@@ -404,6 +428,10 @@ void Settings::setTerminal(const QString& terminalCommand) {
 
 void Settings::setDesktopIconSize(int size) {
     desktopIconSize_ = std::clamp(size, 16, 128);
+}
+
+void Settings::setMaxLabelLines(int lines) {
+    maxLabelLines_ = std::clamp(lines, 1, 4);
 }
 
 bool Settings::desktopHideItems(const QString& screenName) const {

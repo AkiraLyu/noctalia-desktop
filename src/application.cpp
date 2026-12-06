@@ -23,15 +23,19 @@
 #include <QDBusConnection>
 #include <QDBusInterface>
 #include <QDir>
+#include <QEvent>
 #include <QFile>
 #include <QFileSystemWatcher>
 #include <QIcon>
 #include <QLibraryInfo>
 #include <QLocale>
 #include <QMessageBox>
+#include <QPainter>
+#include <QPen>
 #include <QScreen>
 #include <QSocketNotifier>
 #include <QStandardPaths>
+#include <QStyleOption>
 #include <QUrl>
 
 #include <csignal>
@@ -134,12 +138,36 @@ void ProxyStyle::drawPrimitive(
     QProxyStyle::drawPrimitive(element, option, painter, widget);
 }
 
+void ProxyStyle::drawControl(
+    ControlElement element,
+    const QStyleOption* option,
+    QPainter* painter,
+    const QWidget* widget) const {
+    if(element == CE_RubberBand && option && painter && widget) {
+        const QWidget* topWin = widget->window();
+        if(topWin && topWin->property(DesktopSurface::kTransparentCanvasProperty).toBool()) {
+            // macOS-inspired translucent accent-tinted marquee rectangle.
+            painter->save();
+            painter->setRenderHint(QPainter::Antialiasing, true);
+            painter->setBrush(rubberBandFill_);
+            painter->setPen(QPen(rubberBandBorder_, 1.0));
+            const QRectF r = QRectF(option->rect).adjusted(0.5, 0.5, -0.5, -0.5);
+            painter->drawRoundedRect(r, 3.0, 3.0);
+            painter->restore();
+            return;
+        }
+    }
+    QProxyStyle::drawControl(element, option, painter, widget);
+}
+
 Application::Application(int& argc, char** argv)
     : QApplication(argc, argv),
       isPrimaryInstance_(true),
       dbusRegistered_(false),
       libFm_(),
       settings_(),
+      themeManager_(this),
+      proxyStyle_(nullptr),
       defaultShortcuts_(),
       profileName_(QStringLiteral("default")),
       daemonMode_(false),
@@ -220,7 +248,9 @@ void Application::init() {
 #endif
 
     if(isPrimaryInstance_) {
-        setStyle(new ProxyStyle());
+        proxyStyle_ = new ProxyStyle();
+        setStyle(proxyStyle_);
+        connect(&themeManager_, &ThemeManager::themeChanged, this, &Application::onThemeChanged);
         connect(this, &QCoreApplication::aboutToQuit, this, &Application::onAboutToQuit);
         installSignalHandlers();
         userDesktopFolder_ = XdgDir::readDesktopDir();
@@ -377,6 +407,11 @@ bool Application::parseCommandLineArgs() {
     }
 
     settings_.load(profileName_);
+    themeManager_.configure(settings_);
+    if(proxyStyle_) {
+        const DesktopTheme& t = themeManager_.theme();
+        proxyStyle_->setRubberBandColors(t.rubberBandFill, t.rubberBandBorder);
+    }
 
     if(parser.isSet(layerOpt)) {
         const SurfaceLayer overridden = Settings::surfaceLayerFromString(parser.value(layerOpt));
@@ -602,6 +637,11 @@ void Application::cleanUp(const QString& screenName) {
 
 void Application::reload() {
     settings_.load(profileName_);
+    themeManager_.configure(settings_);
+    if(proxyStyle_) {
+        const DesktopTheme& t = themeManager_.theme();
+        proxyStyle_->setRubberBandColors(t.rubberBandFill, t.rubberBandBorder);
+    }
     if(cliLayerOverride_.has_value()) {
         settings_.setSurfaceLayer(*cliLayerOverride_);
     }
@@ -620,7 +660,29 @@ void Application::openPreferences(const QString& page) {
     desktopPreferencesDialog_->activateWindow();
 }
 
+void Application::onThemeChanged(const DesktopTheme& theme) {
+    if(proxyStyle_) {
+        proxyStyle_->setRubberBandColors(theme.rubberBandFill, theme.rubberBandBorder);
+    }
+    for(DesktopWindow* win : std::as_const(desktopWindows_)) {
+        win->applyTheme(theme);
+    }
+}
+
+bool Application::event(QEvent* event) {
+    const bool handled = QApplication::event(event);
+    if(isPrimaryInstance_ && event && event->type() == QEvent::ApplicationPaletteChange) {
+        themeManager_.refresh();
+    }
+    return handled;
+}
+
 void Application::updateDesktopsFromSettings(bool allowShortcutRemoval) {
+    themeManager_.configure(settings_);
+    if(proxyStyle_) {
+        const DesktopTheme& t = themeManager_.theme();
+        proxyStyle_->setRubberBandColors(t.rubberBandFill, t.rubberBandBorder);
+    }
     for(int i = 0; i < desktopWindows_.size(); ++i) {
         desktopWindows_.at(i)->updateFromSettings(settings_, allowShortcutRemoval && i == 0);
     }

@@ -17,6 +17,25 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(noctalia_desktop_layout PRIVATE -Wall -Wextra -Wpedantic)
 endif()
 
+add_library(noctalia_desktop_theme_parser STATIC
+    themeparser.cpp
+)
+
+target_link_libraries(noctalia_desktop_theme_parser
+    PUBLIC
+        Qt6::Core
+        Qt6::Gui
+)
+
+target_include_directories(noctalia_desktop_theme_parser
+    PUBLIC
+        ${CMAKE_CURRENT_SOURCE_DIR}
+)
+
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(noctalia_desktop_theme_parser PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+
 set(NOCTALIA_DESKTOP_SRCS
     main.cpp
     application.cpp
@@ -31,6 +50,12 @@ set(NOCTALIA_DESKTOP_SRCS
     surface.h
     shellbridge.cpp
     shellbridge.h
+    thememanager.cpp
+    thememanager.h
+    desktopitemdelegate.cpp
+    desktopitemdelegate.h
+    quicklookdialog.cpp
+    quicklookdialog.h
     desktopview.cpp
     desktopview.h
     desktopwindow.cpp
@@ -71,6 +96,7 @@ target_compile_definitions(noctalia-desktop
 target_link_libraries(noctalia-desktop
     PRIVATE
         noctalia_desktop_layout
+        noctalia_desktop_theme_parser
         Qt6::Widgets
         Qt6::DBus
         LayerShellQtInterface

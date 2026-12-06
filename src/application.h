@@ -12,6 +12,7 @@
 #define NOCTALIA_DESKTOP_APPLICATION_H
 
 #include "settings.h"
+#include "thememanager.h"
 
 #include <QApplication>
 #include <QHash>
@@ -40,6 +41,11 @@ public:
     ProxyStyle() : QProxyStyle() {}
     ~ProxyStyle() override = default;
 
+    void setRubberBandColors(const QColor& fill, const QColor& border) {
+        rubberBandFill_ = fill;
+        rubberBandBorder_ = border;
+    }
+
     int styleHint(
         StyleHint hint,
         const QStyleOption* option = nullptr,
@@ -55,6 +61,15 @@ public:
         const QStyleOption* option,
         QPainter* painter,
         const QWidget* widget = nullptr) const override;
+    void drawControl(
+        ControlElement element,
+        const QStyleOption* option,
+        QPainter* painter,
+        const QWidget* widget = nullptr) const override;
+
+private:
+    QColor rubberBandFill_ = QColor(0x50, 0x58, 0xb1, 56);
+    QColor rubberBandBorder_ = QColor(0x50, 0x58, 0xb1, 220);
 };
 
 class Application : public QApplication {
@@ -70,6 +85,9 @@ public:
 
     Settings& settings() { return settings_; }
     const Settings& settings() const { return settings_; }
+    ThemeManager& themeManager() { return themeManager_; }
+    const ThemeManager& themeManager() const { return themeManager_; }
+    const DesktopTheme& theme() const { return themeManager_.theme(); }
     Fm::LibFmQt& libFm() { return libFm_; }
 
     bool underWayland() const { return underWayland_; }
@@ -95,11 +113,15 @@ public:
 protected Q_SLOTS:
     void onAboutToQuit();
     void onSignalNotified();
+    void onThemeChanged(const NoctaliaDesktop::DesktopTheme& theme);
     void onScreenGeometryChanged(const QRect& rect);
     void onAvailableGeometryChanged(const QRect& rect);
     void onScreenAdded(QScreen* newScreen);
     void onScreenRemoved(QScreen* oldScreen);
     void onUserDirsChanged();
+
+protected:
+    bool event(QEvent* event) override;
 
 private:
     bool parseCommandLineArgs();
@@ -113,6 +135,8 @@ private:
     bool dbusRegistered_;
     Fm::LibFmQt libFm_;
     Settings settings_;
+    ThemeManager themeManager_;
+    ProxyStyle* proxyStyle_;
     mutable QHash<QString, QKeySequence> defaultShortcuts_;
     QString profileName_;
     bool daemonMode_;

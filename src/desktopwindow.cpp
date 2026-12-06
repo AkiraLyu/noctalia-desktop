@@ -12,6 +12,8 @@
 
 #include "application.h"
 #include "desktopentrydialog.h"
+#include "desktopitemdelegate.h"
+#include "quicklookdialog.h"
 #include "settings.h"
 #include "shellbridge.h"
 #include "surface.h"
@@ -33,6 +35,7 @@
 #include <QKeyEvent>
 #include <QMenu>
 #include <QMimeData>
+#include <QMouseEvent>
 #include <QPaintEvent>
 #include <QPainter>
 #include <QPalette>
@@ -43,6 +46,7 @@
 #include <QSettings>
 #include <QShortcut>
 #include <QShowEvent>
+#include <QStandardPaths>
 #include <QStyleOption>
 #include <QTimer>
 #include <QToolTip>
@@ -120,6 +124,8 @@ DesktopWindow::DesktopWindow(int screenIndex, const QString& screenName)
       model_(nullptr),
       folder_(),
       listView_(nullptr),
+      delegate_(nullptr),
+      quickLookDialog_(),
       actionShortcuts_(),
       fgColor_(Qt::white),
       shadowColor_(QColor(0, 0, 0, 180)),
@@ -137,7 +143,10 @@ DesktopWindow::DesktopWindow(int screenIndex, const QString& screenName)
       selectionTimer_(nullptr),
       positionSaveTimer_(nullptr),
       trashUpdateTimer_(nullptr),
+      labelRenameTimer_(nullptr),
       trashMonitor_(nullptr),
+      pendingRenameIndex_(),
+      labelPressPos_(),
       dropRect_(),
       filesToTrust_() {
 
@@ -157,12 +166,20 @@ DesktopWindow::DesktopWindow(int screenIndex, const QString& screenName)
     listView_->setFrameShape(QFrame::NoFrame);
     listView_->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     listView_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    listView_->setMouseTracking(true);
+    listView_->viewport()->setMouseTracking(true);
+    listView_->viewport()->setAttribute(Qt::WA_Hover, true);
 
+    installDesktopDelegate();
     enforceTransparency();
 
     positionSaveTimer_ = new QTimer(this);
     positionSaveTimer_->setSingleShot(true);
     connect(positionSaveTimer_, &QTimer::timeout, this, &DesktopWindow::saveItemPositions);
+
+    labelRenameTimer_ = new QTimer(this);
+    labelRenameTimer_->setSingleShot(true);
+    connect(labelRenameTimer_, &QTimer::timeout, this, &DesktopWindow::triggerPendingLabelRename);
 
     loadItemPositions();
 
@@ -177,6 +194,14 @@ DesktopWindow::DesktopWindow(int screenIndex, const QString& screenName)
     proxyModel_->setFolderFirst(settings.desktopSortFolderFirst());
     proxyModel_->setHiddenLast(settings.desktopSortHiddenLast());
     setModel(proxyModel_);
+
+    if(selectionModel()) {
+        connect(
+            selectionModel(),
+            &QItemSelectionModel::selectionChanged,
+            this,
+            &DesktopWindow::onDesktopSelectionChanged);
+    }
 
     connect(proxyModel_, &Fm::ProxyFolderModel::rowsInserted, this, &DesktopWindow::onRowsInserted);
     connect(proxyModel_, &Fm::ProxyFolderModel::rowsAboutToBeRemoved, this, &DesktopWindow::onRowsAboutToBeRemoved);
@@ -206,6 +231,11 @@ DesktopWindow::DesktopWindow(int screenIndex, const QString& screenName)
 }
 
 DesktopWindow::~DesktopWindow() {
+    cancelPendingLabelRename();
+    if(quickLookDialog_) {
+        quickLookDialog_->close();
+        delete quickLookDialog_;
+    }
     if(positionSaveTimer_) {
         positionSaveTimer_->stop();
     }
@@ -241,6 +271,100 @@ DesktopWindow::~DesktopWindow() {
         disconnect(model_, &Fm::FolderModel::filesAdded, this, &DesktopWindow::onFilesAdded);
         delete model_;
         model_ = nullptr;
+    }
+}
+
+void DesktopWindow::installDesktopDelegate() {
+    auto* oldDelegate = qobject_cast<Fm::FolderItemDelegate*>(
+        listView_->itemDelegateForColumn(Fm::FolderModel::ColumnFileName));
+
+    delegate_ = new DesktopItemDelegate(listView_, listView_);
+    if(oldDelegate) {
+        delegate_->setFileInfoRole(oldDelegate->fileInfoRole());
+        delegate_->setIconInfoRole(oldDelegate->iconInfoRole());
+        delegate_->setIconSize(oldDelegate->iconSize());
+        delegate_->setMargins(oldDelegate->getMargins());
+        delegate_->setShadowColor(oldDelegate->shadowColor());
+    }
+    else {
+        delegate_->setFileInfoRole(Fm::FolderModel::FileInfoRole);
+    }
+
+    listView_->setItemDelegateForColumn(Fm::FolderModel::ColumnFileName, delegate_);
+
+    // Preserve libfm-qt6 FolderView's inline rename commitment & inlineRenamed() signal.
+    connect(
+        delegate_,
+        SIGNAL(closeEditor(QWidget*, QAbstractItemDelegate::EndEditHint)),
+        this,
+        SLOT(onClosingEditor(QWidget*, QAbstractItemDelegate::EndEditHint)));
+
+    if(oldDelegate) {
+        oldDelegate->deleteLater();
+    }
+
+    auto* app = static_cast<Application*>(qApp);
+    if(app) {
+        delegate_->setTheme(app->theme());
+    }
+    syncDelegateItemSize();
+}
+
+void DesktopWindow::syncDelegateItemSize() {
+    if(!delegate_) {
+        return;
+    }
+    const QSize cellSz = delegate_->computeCellSize(font());
+    delegate_->setItemSize(cellSz);
+}
+
+void DesktopWindow::applyTheme(const DesktopTheme& theme) {
+    if(delegate_) {
+        delegate_->setTheme(theme);
+    }
+    if(quickLookDialog_) {
+        quickLookDialog_->applyTheme(theme);
+    }
+    if(listView_ && listView_->viewport()) {
+        listView_->viewport()->update();
+    }
+}
+
+void DesktopWindow::cancelPendingLabelRename() {
+    if(labelRenameTimer_) {
+        labelRenameTimer_->stop();
+    }
+    pendingRenameIndex_ = QPersistentModelIndex();
+}
+
+void DesktopWindow::triggerPendingLabelRename() {
+    if(desktopHideItems_ || !pendingRenameIndex_.isValid() || !listView_) {
+        cancelPendingLabelRename();
+        return;
+    }
+    if(delegate_ && delegate_->hasEditor()) {
+        cancelPendingLabelRename();
+        return;
+    }
+    const QModelIndexList sel = selectedIndexes();
+    if(sel.size() == 1 && sel.constFirst() == pendingRenameIndex_) {
+        const QModelIndex target = pendingRenameIndex_;
+        cancelPendingLabelRename();
+        listView_->setCurrentIndex(target);
+        listView_->edit(target);
+        return;
+    }
+    cancelPendingLabelRename();
+}
+
+void DesktopWindow::onDesktopSelectionChanged() {
+    cancelPendingLabelRename();
+
+    if(quickLookDialog_ && quickLookDialog_->isVisible()) {
+        const auto files = selectedFiles();
+        if(files.size() == 1 && files.front()) {
+            quickLookDialog_->showFile(files.front(), false);
+        }
     }
 }
 
@@ -297,15 +421,21 @@ void DesktopWindow::applyShortcuts() {
 
 void DesktopWindow::setForeground(const QColor& color) {
     fgColor_ = color;
+    if(delegate_) {
+        DesktopTheme updated = delegate_->theme();
+        updated.labelColor = color;
+        delegate_->setTheme(updated);
+    }
     enforceTransparency();
 }
 
 void DesktopWindow::setShadow(const QColor& color) {
     shadowColor_ = color;
-    auto* delegate = static_cast<Fm::FolderItemDelegate*>(
-        listView_->itemDelegateForColumn(Fm::FolderModel::ColumnFileName));
-    if(delegate) {
-        delegate->setShadowColor(color);
+    if(delegate_) {
+        delegate_->setShadowColor(color);
+        DesktopTheme updated = delegate_->theme();
+        updated.labelShadowColor = color;
+        delegate_->setTheme(updated);
     }
 }
 
@@ -378,6 +508,17 @@ void DesktopWindow::updateFromSettings(Settings& settings, bool allowShortcutRem
     setFont(settings.desktopFont());
     setForeground(settings.desktopFgColor());
     setShadow(settings.desktopShadowColor());
+    if(delegate_) {
+        delegate_->setMaxTextLines(settings.maxLabelLines());
+        delegate_->setShowUntrustedBadge(settings.showUntrustedBadge());
+        delegate_->setShowSymlinkBadge(settings.showSymlinkBadge());
+        delegate_->setDimHiddenFiles(settings.shadowHidden());
+        delegate_->setTheme(static_cast<Application*>(qApp)->theme());
+        syncDelegateItemSize();
+    }
+    if(quickLookDialog_) {
+        quickLookDialog_->applyTheme(static_cast<Application*>(qApp)->theme());
+    }
     updateShortcutsFromSettings(settings, allowShortcutRemoval);
 
     const QString screenKey = static_cast<Application*>(qApp)->underWayland() ? screenName_ : QString();
@@ -694,6 +835,18 @@ void DesktopWindow::onFileClicked(int type, const std::shared_ptr<const Fm::File
 void DesktopWindow::prepareFileMenu(Fm::FileMenu* menu) {
     DesktopView::prepareFileMenu(menu);
 
+    const auto files = menu->files();
+    if(files.size() == 1) {
+        auto* quickLookAct = new QAction(
+            QIcon::fromTheme(QStringLiteral("quickview"), QIcon::fromTheme(QStringLiteral("document-preview"))),
+            tr("Quick Look"),
+            menu);
+        quickLookAct->setShortcut(QKeySequence(Qt::Key_Space));
+        connect(quickLookAct, &QAction::triggered, this, &DesktopWindow::onQuickLookActivated);
+        QAction* anchorAct = menu->openWithMenuAction() ? menu->openWithMenuAction() : menu->separator1();
+        menu->insertAction(anchorAct, quickLookAct);
+    }
+
     const Settings& settings = static_cast<Application*>(qApp)->settings();
     if(settings.arrangeMode() != ArrangeMode::KeepSorted && !settings.allSticky()) {
         auto* stickAct = new QAction(tr("Stic&k to Current Position"), menu);
@@ -702,7 +855,6 @@ void DesktopWindow::prepareFileMenu(Fm::FileMenu* menu) {
         menu->insertAction(menu->separator2(), stickAct);
 
         bool allPinned = true;
-        const auto files = menu->files();
         for(const auto& file : files) {
             if(!customItemPos_.contains(file->name())) {
                 allPinned = false;
@@ -855,25 +1007,74 @@ void DesktopWindow::onQuickLookActivated() {
     if(desktopHideItems_) {
         return;
     }
-    const QString cmd = static_cast<Application*>(qApp)->settings().quickLookCommand();
+    const auto files = selectedFiles();
+    if(files.empty()) {
+        if(quickLookDialog_ && quickLookDialog_->isVisible()) {
+            quickLookDialog_->hide();
+        }
+        return;
+    }
+
+    QString cmd = static_cast<Application*>(qApp)->settings().quickLookCommand();
     if(cmd.isEmpty()) {
-        return;
-    }
-    const auto paths = selectedFilePaths();
-    if(paths.empty()) {
-        return;
-    }
-    QStringList parts = QProcess::splitCommand(cmd);
-    if(parts.isEmpty()) {
-        return;
-    }
-    const QString program = parts.takeFirst();
-    for(const auto& p : paths) {
-        if(auto local = p.localPath()) {
-            parts.append(QString::fromUtf8(local.get()));
+        static const QStringList externalHelpers = {
+            QStringLiteral("sushi"),
+            QStringLiteral("gloobus-preview")
+        };
+        for(const QString& helper : externalHelpers) {
+            const QString found = QStandardPaths::findExecutable(helper);
+            if(!found.isEmpty()) {
+                cmd = found;
+                break;
+            }
         }
     }
-    QProcess::startDetached(program, parts);
+
+    if(!cmd.isEmpty()) {
+        QStringList parts = QProcess::splitCommand(cmd);
+        if(!parts.isEmpty()) {
+            const QString program = parts.takeFirst();
+            for(const auto& info : files) {
+                if(!info) {
+                    continue;
+                }
+                if(auto local = info->path().localPath()) {
+                    parts.append(QString::fromUtf8(local.get()));
+                }
+            }
+            if(QProcess::startDetached(program, parts)) {
+                return;
+            }
+        }
+    }
+
+    // Built-in lightweight macOS-style Quick Look dialog with Space toggle semantics.
+    const auto& firstFile = files.front();
+    if(!firstFile) {
+        return;
+    }
+    const auto local = firstFile->path().localPath();
+    const QString targetPath = local
+                                   ? QString::fromUtf8(local.get())
+                                   : QString::fromUtf8(firstFile->path().toString().get());
+
+    if(quickLookDialog_ && quickLookDialog_->isVisible() && quickLookDialog_->currentPath() == targetPath) {
+        quickLookDialog_->hide();
+        return;
+    }
+
+    if(!quickLookDialog_) {
+        quickLookDialog_ = new QuickLookDialog(this);
+        quickLookDialog_->setOpenCallback([this](const std::shared_ptr<const Fm::FileInfo>& info) {
+            if(info) {
+                Fm::FileInfoList toLaunch;
+                toLaunch.push_back(info);
+                launchFiles(std::move(toLaunch));
+            }
+        });
+    }
+    quickLookDialog_->applyTheme(static_cast<Application*>(qApp)->theme());
+    quickLookDialog_->showFile(firstFile, true);
 }
 
 void DesktopWindow::onCreatingShortcut() {
@@ -1016,6 +1217,7 @@ void DesktopWindow::removeBottomGap() {
     if(!delegate) {
         return;
     }
+    syncDelegateItemSize();
     const Settings& settings = static_cast<Application*>(qApp)->settings();
     QSize cellMargins = getMargins();
     const QSize itemSize = delegate->itemSize();
@@ -1044,6 +1246,8 @@ void DesktopWindow::removeBottomGap() {
 
     delegate->setMargins(cellMargins);
     setMargins(cellMargins);
+    // Restore our maxLabelLines-aware cell size after FolderView::setMargins() updates grid size.
+    syncDelegateItemSize();
     setShadow(settings.desktopShadowColor());
 }
 
@@ -1482,6 +1686,7 @@ bool DesktopWindow::event(QEvent* event) {
         }
         break;
     case QEvent::FontChange:
+        syncDelegateItemSize();
         queueRelayout();
         break;
     default:
@@ -1501,16 +1706,20 @@ bool DesktopWindow::eventFilter(QObject* watched, QEvent* event) {
             }
             break;
         case QEvent::FontChange:
+            syncDelegateItemSize();
             if(model_) {
                 queueRelayout();
             }
             break;
+        case QEvent::FocusOut:
+            cancelPendingLabelRename();
+            break;
         case QEvent::KeyPress: {
+            cancelPendingLabelRename();
             QToolTip::showText(QPoint(), QString());
             auto* keyEvent = static_cast<QKeyEvent*>(event);
             const int k = keyEvent->key();
-            auto* delegate = static_cast<Fm::FolderItemDelegate*>(listView_->itemDelegateForColumn(0));
-            const bool editing = (delegate && delegate->hasEditor());
+            const bool editing = (delegate_ && delegate_->hasEditor());
 
             if(!editing && keyEvent->modifiers() == Qt::NoModifier) {
                 const Settings& settings = static_cast<Application*>(qApp)->settings();
@@ -1520,9 +1729,11 @@ bool DesktopWindow::eventFilter(QObject* watched, QEvent* event) {
                     onRenameActivated();
                     return true;
                 }
-                if(k == Qt::Key_Space && !settings.quickLookCommand().isEmpty() && hasSelection()) {
-                    onQuickLookActivated();
-                    return true;
+                if(k == Qt::Key_Space) {
+                    if(hasSelection() || (quickLookDialog_ && quickLookDialog_->isVisible())) {
+                        onQuickLookActivated();
+                        return true;
+                    }
                 }
             }
 
@@ -1545,7 +1756,65 @@ bool DesktopWindow::eventFilter(QObject* watched, QEvent* event) {
         case QEvent::Paint:
             paintDropIndicator();
             break;
+        case QEvent::MouseButtonPress: {
+            auto* me = static_cast<QMouseEvent*>(event);
+            const Settings& settings = static_cast<Application*>(qApp)->settings();
+            const bool editing = (delegate_ && delegate_->hasEditor());
+            if(me->button() == Qt::LeftButton
+               && me->modifiers() == Qt::NoModifier
+               && !editing
+               && settings.clickLabelToRename()
+               && delegate_) {
+                const QPoint pt = me->position().toPoint();
+                const QModelIndex idx = listView_->indexAt(pt);
+                const QModelIndexList sel = selectedIndexes();
+                if(idx.isValid()
+                   && sel.size() == 1
+                   && sel.constFirst() == idx
+                   && delegate_->isPointOnLabel(listView_->visualRect(idx), font(), idx, pt)) {
+                    if(labelRenameTimer_) {
+                        labelRenameTimer_->stop();
+                    }
+                    pendingRenameIndex_ = QPersistentModelIndex(idx);
+                    labelPressPos_ = pt;
+                    break;
+                }
+            }
+            cancelPendingLabelRename();
+            break;
+        }
+        case QEvent::MouseMove: {
+            if(pendingRenameIndex_.isValid()) {
+                auto* me = static_cast<QMouseEvent*>(event);
+                if((me->position().toPoint() - labelPressPos_).manhattanLength() > QApplication::startDragDistance()) {
+                    cancelPendingLabelRename();
+                }
+            }
+            break;
+        }
+        case QEvent::MouseButtonRelease: {
+            auto* me = static_cast<QMouseEvent*>(event);
+            if(me->button() == Qt::LeftButton && pendingRenameIndex_.isValid() && delegate_) {
+                const QPoint pt = me->position().toPoint();
+                const QModelIndexList sel = selectedIndexes();
+                if(sel.size() == 1
+                   && sel.constFirst() == pendingRenameIndex_
+                   && delegate_->isPointOnLabel(listView_->visualRect(pendingRenameIndex_), font(), pendingRenameIndex_, pt)) {
+                    const int delay = std::max(320, QApplication::doubleClickInterval() + 40);
+                    labelRenameTimer_->start(delay);
+                    break;
+                }
+            }
+            cancelPendingLabelRename();
+            break;
+        }
+        case QEvent::MouseButtonDblClick:
+        case QEvent::DragEnter:
+        case QEvent::ContextMenu:
+            cancelPendingLabelRename();
+            break;
         case QEvent::Wheel:
+            cancelPendingLabelRename();
             return true;
         case QEvent::DragLeave:
             dropRect_ = QRect();
