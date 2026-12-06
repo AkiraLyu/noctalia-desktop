@@ -26,6 +26,7 @@ set(LIBFMQT_MINIMUM_VERSION "2.0.0")
 set(LAYERSHELLQT_MINIMUM_VERSION "6.0.0")
 
 find_package(Qt6 ${QT_MINIMUM_VERSION} REQUIRED COMPONENTS Core DBus Gui Widgets)
+find_package(Qt6 ${QT_MINIMUM_VERSION} QUIET COMPONENTS LinguistTools)
 find_package(Qt6GuiPrivate ${QT_MINIMUM_VERSION} QUIET)
 find_package(PkgConfig QUIET)
 if(PkgConfig_FOUND)

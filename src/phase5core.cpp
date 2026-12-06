@@ -23,10 +23,6 @@ namespace NoctaliaDesktop {
 
 namespace {
 
-QString trTag(const char* text) {
-    return QCoreApplication::translate("NoctaliaDesktop::FileTagUtils", text);
-}
-
 bool matchesColorAlias(const QString& lowered, const QString& canonicalLower, const QString& zhAlias) {
     return lowered == canonicalLower || lowered == zhAlias;
 }
@@ -111,13 +107,13 @@ QString ScreenAssignmentResolver::uniqueFolderName(
 
 const QVector<ColorTagDef>& FileTagUtils::presetColorTags() {
     static const QVector<ColorTagDef> kPresets = {
-        {QStringLiteral("Red"), trTag("Red"), QColor(0xff, 0x3b, 0x30)},
-        {QStringLiteral("Orange"), trTag("Orange"), QColor(0xff, 0x95, 0x00)},
-        {QStringLiteral("Yellow"), trTag("Yellow"), QColor(0xff, 0xcc, 0x00)},
-        {QStringLiteral("Green"), trTag("Green"), QColor(0x34, 0xc7, 0x59)},
-        {QStringLiteral("Blue"), trTag("Blue"), QColor(0x00, 0x7a, 0xff)},
-        {QStringLiteral("Purple"), trTag("Purple"), QColor(0xaf, 0x52, 0xde)},
-        {QStringLiteral("Gray"), trTag("Gray"), QColor(0x8e, 0x8e, 0x93)},
+        {QStringLiteral("Red"), QCoreApplication::translate("NoctaliaDesktop::FileTagUtils", "Red"), QColor(0xff, 0x3b, 0x30)},
+        {QStringLiteral("Orange"), QCoreApplication::translate("NoctaliaDesktop::FileTagUtils", "Orange"), QColor(0xff, 0x95, 0x00)},
+        {QStringLiteral("Yellow"), QCoreApplication::translate("NoctaliaDesktop::FileTagUtils", "Yellow"), QColor(0xff, 0xcc, 0x00)},
+        {QStringLiteral("Green"), QCoreApplication::translate("NoctaliaDesktop::FileTagUtils", "Green"), QColor(0x34, 0xc7, 0x59)},
+        {QStringLiteral("Blue"), QCoreApplication::translate("NoctaliaDesktop::FileTagUtils", "Blue"), QColor(0x00, 0x7a, 0xff)},
+        {QStringLiteral("Purple"), QCoreApplication::translate("NoctaliaDesktop::FileTagUtils", "Purple"), QColor(0xaf, 0x52, 0xde)},
+        {QStringLiteral("Gray"), QCoreApplication::translate("NoctaliaDesktop::FileTagUtils", "Gray"), QColor(0x8e, 0x8e, 0x93)},
     };
     return kPresets;
 }
@@ -319,7 +315,7 @@ bool FileTagUtils::writeNativeTags(
 #ifdef __linux__
     if(localFilePath.isEmpty()) {
         if(outError) {
-            *outError = QStringLiteral("Empty file path");
+            *outError = QCoreApplication::translate("NoctaliaDesktop::FileTagUtils", "Empty file path");
         }
         return false;
     }
@@ -354,7 +350,7 @@ bool FileTagUtils::writeNativeTags(
     Q_UNUSED(localFilePath);
     Q_UNUSED(tags);
     if(outError) {
-        *outError = QStringLiteral("Extended attributes are unsupported on this platform");
+        *outError = QCoreApplication::translate("NoctaliaDesktop::FileTagUtils", "Extended attributes are unsupported on this platform");
     }
     return false;
 #endif

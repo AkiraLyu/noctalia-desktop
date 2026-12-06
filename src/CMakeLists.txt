@@ -207,6 +207,38 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(noctalia-desktop PRIVATE -Wall -Wextra)
 endif()
 
+set(NOCTALIA_DESKTOP_TS_FILES
+    ${CMAKE_CURRENT_SOURCE_DIR}/translations/noctalia-desktop_zh_CN.ts
+)
+
+if(Qt6LinguistTools_FOUND AND TARGET Qt6::lrelease)
+    set(NOCTALIA_DESKTOP_QM_DIR "${CMAKE_CURRENT_BINARY_DIR}/translations")
+    set(NOCTALIA_DESKTOP_QM_FILES "")
+    foreach(ts_file IN LISTS NOCTALIA_DESKTOP_TS_FILES)
+        get_filename_component(ts_name "${ts_file}" NAME_WE)
+        set(qm_file "${NOCTALIA_DESKTOP_QM_DIR}/${ts_name}.qm")
+        add_custom_command(
+            OUTPUT "${qm_file}"
+            COMMAND ${CMAKE_COMMAND} -E make_directory "${NOCTALIA_DESKTOP_QM_DIR}"
+            COMMAND Qt6::lrelease "${ts_file}" -qm "${qm_file}"
+            DEPENDS "${ts_file}"
+            COMMENT "Compiling translation ${ts_name}.qm"
+            VERBATIM
+        )
+        list(APPEND NOCTALIA_DESKTOP_QM_FILES "${qm_file}")
+    endforeach()
+    add_custom_target(noctalia_desktop_translations ALL
+        DEPENDS ${NOCTALIA_DESKTOP_QM_FILES}
+    )
+    add_dependencies(noctalia-desktop noctalia_desktop_translations)
+    install(FILES ${NOCTALIA_DESKTOP_QM_FILES}
+        DESTINATION ${CMAKE_INSTALL_DATADIR}/noctalia-desktop/translations
+    )
+    message(STATUS "Qt translations: ENABLED (${NOCTALIA_DESKTOP_QM_DIR})")
+else()
+    message(STATUS "Qt translations: DISABLED (Qt6LinguistTools / lrelease not found)")
+endif()
+
 install(TARGETS noctalia-desktop
     RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
 )

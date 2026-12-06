@@ -1,8 +1,11 @@
 [Desktop Entry]
 Type=Application
 Name=Noctalia Desktop Preferences
+Name[zh_CN]=Noctalia 桌面偏好设置
 GenericName=Desktop Icon Settings
+GenericName[zh_CN]=桌面图标设置
 Comment=Configure transparent desktop icons, layout, and Wayland layer options
+Comment[zh_CN]=配置透明桌面图标、布局与 Wayland 层级选项
 Exec=noctalia-desktop --preferences
 TryExec=noctalia-desktop
 Icon=user-desktop

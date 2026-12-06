@@ -439,16 +439,33 @@ void DesktopPreferencesDialog::refreshThemeStatusLabel() {
         return;
     }
     const DesktopTheme& t = app->theme();
+    QString sourceStr = t.source;
+    if(t.source == QLatin1String("qt-palette")) {
+        sourceStr = tr("Qt palette");
+    }
+    else if(t.source == QLatin1String("custom")) {
+        sourceStr = tr("Custom");
+    }
+    else if(t.source == QLatin1String("noctalia-json")
+            || t.source.startsWith(QLatin1String("noctalia-json-"))) {
+        sourceStr = tr("Noctalia palette");
+    }
+    else if(t.source == QLatin1String("pywal-json")) {
+        sourceStr = tr("pywal palette");
+    }
+    else if(t.source == QLatin1String("default")) {
+        sourceStr = tr("Default");
+    }
     const QString modeStr = t.isDark ? tr("dark") : tr("light");
     const QString file = app->themeManager().activePaletteFile();
     if(!file.isEmpty()) {
         ui_.themeStatusLabel->setText(
-            tr("Active theme: %1 (%2) — %3").arg(t.source, modeStr, file));
+            tr("Active theme: %1 (%2) — %3").arg(sourceStr, modeStr, file));
     }
     else {
         ui_.themeStatusLabel->setText(
             tr("Active theme: %1 (%2, accent %3)")
-                .arg(t.source, modeStr, t.accentColor.name(QColor::HexRgb)));
+                .arg(sourceStr, modeStr, t.accentColor.name(QColor::HexRgb)));
     }
 }
 

@@ -1,7 +1,9 @@
 [Desktop Entry]
 Type=Application
 Name=Noctalia Desktop
+Name[zh_CN]=Noctalia 桌面
 Comment=Transparent Wayland desktop icon layer for Noctalia Shell
+Comment[zh_CN]=适用于 Noctalia Shell 的透明 Wayland 桌面图标层
 Exec=noctalia-desktop
 TryExec=noctalia-desktop
 Icon=user-desktop

@@ -23,10 +23,6 @@ namespace NoctaliaDesktop {
 
 namespace {
 
-QString trStack(const char* text) {
-    return QCoreApplication::translate("NoctaliaDesktop::StackClassifier", text);
-}
-
 QString normalizedExtension(const QString& fileName) {
     const QString lower = fileName.toLower();
     if(lower.endsWith(QLatin1String(".tar.gz"))
@@ -66,7 +62,7 @@ StackBucketInfo classifyByKind(const StackItemInput& item) {
     if(item.isDesktopEntry || ext == QLatin1String("desktop") || ext == QLatin1String("appimage")
        || mime == QLatin1String("application/x-desktop")
        || mime == QLatin1String("application/vnd.appimage")) {
-        return {QStringLiteral("kind:applications"), trStack("Applications"), 100, true};
+        return {QStringLiteral("kind:applications"), QCoreApplication::translate("NoctaliaDesktop::StackClassifier", "Applications"), 100, true};
     }
 
     if(mime.startsWith(QLatin1String("image/"))
@@ -77,13 +73,13 @@ StackBucketInfo classifyByKind(const StackItemInput& item) {
        || ext == QLatin1String("ico") || ext == QLatin1String("jxl") || ext == QLatin1String("raw")
        || ext == QLatin1String("dng") || ext == QLatin1String("psd") || ext == QLatin1String("xcf")) {
         if(looksLikeScreenshot(qName) || looksLikeScreenshot(item.displayName)) {
-            return {QStringLiteral("kind:screenshots"), trStack("Screenshots"), 15, true};
+            return {QStringLiteral("kind:screenshots"), QCoreApplication::translate("NoctaliaDesktop::StackClassifier", "Screenshots"), 15, true};
         }
-        return {QStringLiteral("kind:images"), trStack("Images"), 10, true};
+        return {QStringLiteral("kind:images"), QCoreApplication::translate("NoctaliaDesktop::StackClassifier", "Images"), 10, true};
     }
 
     if(mime == QLatin1String("application/pdf") || ext == QLatin1String("pdf")) {
-        return {QStringLiteral("kind:pdf"), trStack("PDF Documents"), 20, true};
+        return {QStringLiteral("kind:pdf"), QCoreApplication::translate("NoctaliaDesktop::StackClassifier", "PDF Documents"), 20, true};
     }
 
     if(ext == QLatin1String("xls") || ext == QLatin1String("xlsx") || ext == QLatin1String("xlsm")
@@ -92,28 +88,28 @@ StackBucketInfo classifyByKind(const StackItemInput& item) {
        || mime.contains(QLatin1String("spreadsheet"))
        || mime == QLatin1String("text/csv")
        || mime == QLatin1String("application/vnd.ms-excel")) {
-        return {QStringLiteral("kind:spreadsheets"), trStack("Spreadsheets"), 40, true};
+        return {QStringLiteral("kind:spreadsheets"), QCoreApplication::translate("NoctaliaDesktop::StackClassifier", "Spreadsheets"), 40, true};
     }
 
     if(ext == QLatin1String("ppt") || ext == QLatin1String("pptx") || ext == QLatin1String("odp")
        || ext == QLatin1String("key")
        || mime.contains(QLatin1String("presentation"))
        || mime == QLatin1String("application/vnd.ms-powerpoint")) {
-        return {QStringLiteral("kind:presentations"), trStack("Presentations"), 50, true};
+        return {QStringLiteral("kind:presentations"), QCoreApplication::translate("NoctaliaDesktop::StackClassifier", "Presentations"), 50, true};
     }
 
     if(mime.startsWith(QLatin1String("video/"))
        || ext == QLatin1String("mp4") || ext == QLatin1String("mkv") || ext == QLatin1String("mov")
        || ext == QLatin1String("avi") || ext == QLatin1String("webm") || ext == QLatin1String("m4v")
        || ext == QLatin1String("flv") || ext == QLatin1String("wmv") || ext == QLatin1String("ts")) {
-        return {QStringLiteral("kind:movies"), trStack("Movies"), 60, true};
+        return {QStringLiteral("kind:movies"), QCoreApplication::translate("NoctaliaDesktop::StackClassifier", "Movies"), 60, true};
     }
 
     if(mime.startsWith(QLatin1String("audio/"))
        || ext == QLatin1String("mp3") || ext == QLatin1String("flac") || ext == QLatin1String("wav")
        || ext == QLatin1String("ogg") || ext == QLatin1String("opus") || ext == QLatin1String("m4a")
        || ext == QLatin1String("aac") || ext == QLatin1String("wma") || ext == QLatin1String("aiff")) {
-        return {QStringLiteral("kind:audio"), trStack("Audio"), 70, true};
+        return {QStringLiteral("kind:audio"), QCoreApplication::translate("NoctaliaDesktop::StackClassifier", "Audio"), 70, true};
     }
 
     if(ext == QLatin1String("zip") || ext == QLatin1String("tar") || ext == QLatin1String("gz")
@@ -130,7 +126,7 @@ StackBucketInfo classifyByKind(const StackItemInput& item) {
        || mime == QLatin1String("application/vnd.rar")
        || mime == QLatin1String("application/x-bzip2")
        || mime == QLatin1String("application/x-compressed-tar")) {
-        return {QStringLiteral("kind:archives"), trStack("Archives"), 80, true};
+        return {QStringLiteral("kind:archives"), QCoreApplication::translate("NoctaliaDesktop::StackClassifier", "Archives"), 80, true};
     }
 
     if(ext == QLatin1String("c") || ext == QLatin1String("h") || ext == QLatin1String("cc")
@@ -158,7 +154,7 @@ StackBucketInfo classifyByKind(const StackItemInput& item) {
        || mime == QLatin1String("application/javascript")
        || mime == QLatin1String("text/html")
        || mime == QLatin1String("text/css")) {
-        return {QStringLiteral("kind:developer"), trStack("Developer"), 90, true};
+        return {QStringLiteral("kind:developer"), QCoreApplication::translate("NoctaliaDesktop::StackClassifier", "Developer"), 90, true};
     }
 
     if(ext == QLatin1String("txt") || ext == QLatin1String("md") || ext == QLatin1String("markdown")
@@ -173,36 +169,36 @@ StackBucketInfo classifyByKind(const StackItemInput& item) {
        || mime == QLatin1String("application/msword")
        || mime.contains(QLatin1String("wordprocessingml"))
        || mime.contains(QLatin1String("opendocument.text"))) {
-        return {QStringLiteral("kind:documents"), trStack("Documents"), 30, true};
+        return {QStringLiteral("kind:documents"), QCoreApplication::translate("NoctaliaDesktop::StackClassifier", "Documents"), 30, true};
     }
 
-    return {QStringLiteral("kind:other"), trStack("Other"), 110, true};
+    return {QStringLiteral("kind:other"), QCoreApplication::translate("NoctaliaDesktop::StackClassifier", "Other"), 110, true};
 }
 
 StackBucketInfo classifyByEpochDate(std::uint64_t epochSec, const QDate& referenceDate) {
     if(epochSec == 0 || !referenceDate.isValid()) {
-        return {QStringLiteral("date:unknown"), trStack("Unknown Date"), 99999, true};
+        return {QStringLiteral("date:unknown"), QCoreApplication::translate("NoctaliaDesktop::StackClassifier", "Unknown Date"), 99999, true};
     }
     const QDate itemDate = QDateTime::fromSecsSinceEpoch(static_cast<qint64>(epochSec)).date();
     if(!itemDate.isValid()) {
-        return {QStringLiteral("date:unknown"), trStack("Unknown Date"), 99999, true};
+        return {QStringLiteral("date:unknown"), QCoreApplication::translate("NoctaliaDesktop::StackClassifier", "Unknown Date"), 99999, true};
     }
 
     const qint64 daysAgo = itemDate.daysTo(referenceDate);
     if(daysAgo <= 0) {
-        return {QStringLiteral("date:today"), trStack("Today"), 10, true};
+        return {QStringLiteral("date:today"), QCoreApplication::translate("NoctaliaDesktop::StackClassifier", "Today"), 10, true};
     }
     if(daysAgo == 1) {
-        return {QStringLiteral("date:yesterday"), trStack("Yesterday"), 20, true};
+        return {QStringLiteral("date:yesterday"), QCoreApplication::translate("NoctaliaDesktop::StackClassifier", "Yesterday"), 20, true};
     }
     if(daysAgo <= 7) {
-        return {QStringLiteral("date:prev7"), trStack("Previous 7 Days"), 30, true};
+        return {QStringLiteral("date:prev7"), QCoreApplication::translate("NoctaliaDesktop::StackClassifier", "Previous 7 Days"), 30, true};
     }
     if(daysAgo <= 30) {
-        return {QStringLiteral("date:prev30"), trStack("Previous 30 Days"), 40, true};
+        return {QStringLiteral("date:prev30"), QCoreApplication::translate("NoctaliaDesktop::StackClassifier", "Previous 30 Days"), 40, true};
     }
     if(itemDate.year() == referenceDate.year()) {
-        return {QStringLiteral("date:this-year"), trStack("Earlier This Year"), 50, true};
+        return {QStringLiteral("date:this-year"), QCoreApplication::translate("NoctaliaDesktop::StackClassifier", "Earlier This Year"), 50, true};
     }
     const int year = itemDate.year();
     const int rank = 100 + std::max(0, referenceDate.year() - year);
@@ -280,7 +276,7 @@ StackBucketInfo StackClassifier::classifyItem(
     case StackGroupBy::Tags: {
         const QStringList tags = parseXdgTags(item.tagsRaw);
         if(tags.isEmpty()) {
-            return {QStringLiteral("tag:__none__"), trStack("No Tags"), 1000, true};
+            return {QStringLiteral("tag:__none__"), QCoreApplication::translate("NoctaliaDesktop::StackClassifier", "No Tags"), 1000, true};
         }
         const QString primary = tags.constFirst();
         return {QStringLiteral("tag:") + primary.toLower(), primary, 100, true};

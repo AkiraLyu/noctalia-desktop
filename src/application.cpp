@@ -250,21 +250,40 @@ void Application::registerDBusService() {
 }
 
 void Application::init() {
-    if(qtTranslator_.load(
-           QStringLiteral("qt_") + QLocale::system().name(),
-           QLibraryInfo::path(QLibraryInfo::TranslationsPath))) {
+    const QLocale systemLocale = QLocale::system();
+    const QString qtTransDir = QLibraryInfo::path(QLibraryInfo::TranslationsPath);
+    if(qtTranslator_.load(systemLocale, QStringLiteral("qt"), QStringLiteral("_"), qtTransDir)
+       || qtTranslator_.load(systemLocale, QStringLiteral("qtbase"), QStringLiteral("_"), qtTransDir)) {
         installTranslator(&qtTranslator_);
     }
 
     installTranslator(libFm_.translator());
 
-#ifdef NOCTALIA_DESKTOP_DATA_DIR
-    if(translator_.load(
-           QStringLiteral("noctalia-desktop_") + QLocale::system().name(),
-           QStringLiteral(NOCTALIA_DESKTOP_DATA_DIR) + QStringLiteral("/translations"))) {
-        installTranslator(&translator_);
+    QStringList translationDirs;
+    const auto appendDir = [&translationDirs](const QString& dir) {
+        const QString cleaned = QDir::cleanPath(dir);
+        if(!cleaned.isEmpty() && !translationDirs.contains(cleaned)) {
+            translationDirs.append(cleaned);
+        }
+    };
+    appendDir(QCoreApplication::applicationDirPath() + QStringLiteral("/translations"));
+    const QStringList xdgDirs = QStandardPaths::locateAll(
+        QStandardPaths::GenericDataLocation,
+        QStringLiteral("noctalia-desktop/translations"),
+        QStandardPaths::LocateDirectory);
+    for(const QString& dir : xdgDirs) {
+        appendDir(dir);
     }
+#ifdef NOCTALIA_DESKTOP_DATA_DIR
+    appendDir(QStringLiteral(NOCTALIA_DESKTOP_DATA_DIR) + QStringLiteral("/translations"));
 #endif
+    for(const QString& dir : std::as_const(translationDirs)) {
+        if(translator_.load(systemLocale, QStringLiteral("noctalia-desktop"), QStringLiteral("_"), dir)) {
+            installTranslator(&translator_);
+            break;
+        }
+    }
+    setApplicationDisplayName(tr("Noctalia Desktop"));
 
     if(isPrimaryInstance_) {
         proxyStyle_ = new ProxyStyle();
