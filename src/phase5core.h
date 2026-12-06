@@ -110,6 +110,18 @@ public:
         bool preferNewWindow = false);
 };
 
+// Pure helpers for shortening libfm-qt "Create New" template labels from
+// "<name>.<ext> (<MIME description>)" down to "<name>" while preserving extensions
+// whenever two templates in the same menu share the same stem.
+class TemplateLabelUtils {
+public:
+    static QString stripTrailingMimeDescription(const QString& rawLabel);
+    static QString stripFileExtension(const QString& displayName);
+    static QStringList formatMenuLabels(
+        const QStringList& rawLabels,
+        const QHash<QString, QString>& knownDisplayNameByRaw = {});
+};
+
 } // namespace NoctaliaDesktop
 
 #endif // NOCTALIA_DESKTOP_PHASE5CORE_H

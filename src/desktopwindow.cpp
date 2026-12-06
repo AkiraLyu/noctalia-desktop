@@ -78,6 +78,7 @@
 #include <libfm-qt6/core/fileinfo.h>
 #include <libfm-qt6/core/fileinfojob.h>
 #include <libfm-qt6/core/mimetype.h>
+#include <libfm-qt6/core/templates.h>
 #include <libfm-qt6/filemenu.h>
 #include <libfm-qt6/fileoperation.h>
 #include <libfm-qt6/filepropsdialog.h>
@@ -93,6 +94,104 @@ namespace NoctaliaDesktop {
 namespace {
 
 constexpr const char* kShortcutMarkerKey = "X-Noctalia-Desktop-Shortcut";
+constexpr const char* kBuiltinCreateActionProp = "_noctalia_builtin_create_action";
+constexpr const char* kRawTemplateTextProp = "_noctalia_raw_template_text";
+constexpr const char* kShortTemplateTextProp = "_noctalia_short_template_text";
+constexpr const char* kTemplateHooksInstalledProp = "_noctalia_template_hooks_installed";
+
+void shortenCreateMenuTemplateLabels(QMenu* createSub) {
+    if(!createSub) {
+        return;
+    }
+    QHash<QString, QString> knownDisplayByRaw;
+    if(const auto templates = Fm::Templates::globalInstance()) {
+        templates->forEachItem([&knownDisplayByRaw](const std::shared_ptr<const Fm::TemplateItem>& item) {
+            if(!item) {
+                return;
+            }
+            const QString display = item->displayName();
+            if(display.isEmpty()) {
+                return;
+            }
+            knownDisplayByRaw.insert(display, display);
+            if(const auto mt = item->mimeType(); mt && mt->desc() && mt->desc()[0] != '\0') {
+                const QString full = QStringLiteral("%1 (%2)").arg(display, QString::fromUtf8(mt->desc()));
+                knownDisplayByRaw.insert(full, display);
+            }
+        });
+    }
+
+    QVector<QAction*> templateActions;
+    QStringList rawLabels;
+    const QList<QAction*> actions = createSub->actions();
+    for(QAction* act : actions) {
+        if(!act || act->isSeparator() || act->property(kBuiltinCreateActionProp).toBool()) {
+            continue;
+        }
+        QString raw = act->text();
+        const QVariant savedRaw = act->property(kRawTemplateTextProp);
+        const QVariant savedShort = act->property(kShortTemplateTextProp);
+        if(savedRaw.isValid() && savedShort.isValid() && raw == savedShort.toString()) {
+            raw = savedRaw.toString();
+        }
+        else {
+            act->setProperty(kRawTemplateTextProp, raw);
+        }
+        templateActions.append(act);
+        rawLabels.append(raw);
+    }
+
+    if(templateActions.isEmpty()) {
+        return;
+    }
+
+    const QStringList shortened = TemplateLabelUtils::formatMenuLabels(rawLabels, knownDisplayByRaw);
+    for(qsizetype i = 0; i < templateActions.size(); ++i) {
+        QAction* act = templateActions.at(i);
+        const QString& label = shortened.at(i);
+        const QString& raw = rawLabels.at(i);
+        act->setProperty(kShortTemplateTextProp, label);
+        if(act->text() != label) {
+            act->setText(label);
+        }
+        act->setToolTip(label != raw ? raw : QString());
+    }
+}
+
+void installCreateMenuTemplateFormatter(QMenu* createSub) {
+    if(!createSub) {
+        return;
+    }
+    createSub->setToolTipsVisible(true);
+    shortenCreateMenuTemplateLabels(createSub);
+    if(createSub->property(kTemplateHooksInstalledProp).toBool()) {
+        return;
+    }
+    createSub->setProperty(kTemplateHooksInstalledProp, true);
+
+    QPointer<QMenu> safeSub(createSub);
+    auto refreshNow = [safeSub] {
+        if(safeSub) {
+            shortenCreateMenuTemplateLabels(safeSub.data());
+        }
+    };
+
+    QObject::connect(createSub, &QMenu::aboutToShow, createSub, refreshNow);
+    // Fm::CreateNewMenu connects its slots inside its constructor before prepareFolderMenu()
+    // runs, and Qt invokes direct slots in connection order. Running synchronously right after
+    // CreateNewMenu avoids a 1-frame wide-menu flash and skips metatype registration.
+    if(const auto templates = Fm::Templates::globalInstance()) {
+        QObject::connect(templates.get(), &Fm::Templates::itemAdded, createSub, [refreshNow](const auto&) {
+            refreshNow();
+        });
+        QObject::connect(templates.get(), &Fm::Templates::itemChanged, createSub, [refreshNow](const auto&, const auto&) {
+            refreshNow();
+        });
+        QObject::connect(templates.get(), &Fm::Templates::itemRemoved, createSub, [refreshNow](const auto&) {
+            refreshNow();
+        });
+    }
+}
 constexpr const char* kInternalDragMimeType = "application/x-noctalia-desktop-internal-drag";
 constexpr int kPositionSaveDebounceMs = 1000;
 constexpr int kTrashUpdateDebounceMs = 250;
@@ -1329,6 +1428,18 @@ void DesktopWindow::onFileClicked(int type, const std::shared_ptr<const Fm::File
 void DesktopWindow::prepareFileMenu(Fm::FileMenu* menu) {
     DesktopView::prepareFileMenu(menu);
 
+    if(QAction* createAct = menu->createAction()) {
+        if(QMenu* createSub = createAct->menu()) {
+            for(QAction* act : createSub->actions()) {
+                if(!act || act->isSeparator()) {
+                    break;
+                }
+                act->setProperty(kBuiltinCreateActionProp, true);
+            }
+            installCreateMenuTemplateFormatter(createSub);
+        }
+    }
+
     auto* app = static_cast<Application*>(qApp);
     const auto files = menu->files();
     const auto movable = collectMovableSelection(files);
@@ -1933,17 +2044,39 @@ void DesktopWindow::prepareFolderMenu(Fm::FolderMenu* menu) {
     menu->removeAction(menu->separator4());
     menu->removeAction(menu->propertiesAction());
 
-    // Place "Create Launcher..." inside the "New" submenu where creation actions belong.
+    // Place "Create Launcher..." with the built-in creation items (before any template separator)
+    // so first-open async template loading and cached opens share the exact same order, and
+    // strip libfm-qt's verbose "<ext> (<MIME description>)" template suffixes.
     if(QAction* createAct = menu->createAction()) {
         if(createAct->icon().isNull()) {
             createAct->setIcon(QIcon::fromTheme(QStringLiteral("document-new")));
         }
         if(QMenu* createSub = createAct->menu()) {
-            createSub->addSeparator();
-            QAction* launcherAct = createSub->addAction(
+            QAction* templateSep = nullptr;
+            const QList<QAction*> existing = createSub->actions();
+            for(QAction* act : existing) {
+                if(!act) {
+                    continue;
+                }
+                if(act->isSeparator()) {
+                    templateSep = act;
+                    break;
+                }
+                act->setProperty(kBuiltinCreateActionProp, true);
+            }
+            auto* launcherAct = new QAction(
                 QIcon::fromTheme(QStringLiteral("application-x-executable")),
-                tr("Create Launcher..."));
+                tr("Create Launcher..."),
+                createSub);
+            launcherAct->setProperty(kBuiltinCreateActionProp, true);
             connect(launcherAct, &QAction::triggered, this, &DesktopWindow::onCreatingShortcut);
+            if(templateSep) {
+                createSub->insertAction(templateSep, launcherAct);
+            }
+            else {
+                createSub->addAction(launcherAct);
+            }
+            installCreateMenuTemplateFormatter(createSub);
         }
     }
 

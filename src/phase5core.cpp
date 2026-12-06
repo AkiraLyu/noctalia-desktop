@@ -698,4 +698,115 @@ ResolvedLaunchCommand FileManagerLaunchHelper::buildCustomCommand(
     return buildCommandInternal(commandLine, targets, QString(), preferNewWindow, expand, QString(), QString());
 }
 
+namespace {
+
+bool looksLikeFileExtension(const QString& ext) {
+    if(ext.isEmpty() || ext.size() > 16) {
+        return false;
+    }
+    for(const QChar ch : ext) {
+        if(!ch.isLetterOrNumber() && ch != QLatin1Char('+') && ch != QLatin1Char('-') && ch != QLatin1Char('_')) {
+            return false;
+        }
+    }
+    return true;
+}
+
+} // namespace
+
+QString TemplateLabelUtils::stripTrailingMimeDescription(const QString& rawLabel) {
+    if(!rawLabel.endsWith(QLatin1Char(')'))) {
+        return rawLabel;
+    }
+    int depth = 0;
+    qsizetype openPos = -1;
+    for(qsizetype i = rawLabel.size() - 1; i >= 0; --i) {
+        const QChar ch = rawLabel.at(i);
+        if(ch == QLatin1Char(')')) {
+            ++depth;
+        }
+        else if(ch == QLatin1Char('(')) {
+            --depth;
+            if(depth == 0) {
+                openPos = i;
+                break;
+            }
+        }
+    }
+    if(openPos >= 2 && rawLabel.at(openPos - 1) == QLatin1Char(' ')) {
+        const QString prefix = rawLabel.left(openPos - 1);
+        if(!prefix.trimmed().isEmpty()) {
+            return prefix;
+        }
+    }
+    return rawLabel;
+}
+
+QString TemplateLabelUtils::stripFileExtension(const QString& displayName) {
+    if(displayName.isEmpty()) {
+        return displayName;
+    }
+    const QString lower = displayName.toLower();
+    static constexpr const char* kCompoundExts[] = {
+        ".tar.gz",
+        ".tar.xz",
+        ".tar.zst",
+        ".tar.bz2",
+        ".tar.lz",
+        ".tar.lz4",
+    };
+    for(const char* rawExt : kCompoundExts) {
+        const QLatin1String ext(rawExt);
+        const qsizetype stemLen = displayName.size() - ext.size();
+        if(lower.endsWith(ext) && stemLen > 0
+           && !(stemLen == 1 && displayName.at(0) == QLatin1Char('.'))) {
+            return displayName.left(stemLen);
+        }
+    }
+
+    const qsizetype lastDot = displayName.lastIndexOf(QLatin1Char('.'));
+    if(lastDot <= 0 || lastDot + 1 >= displayName.size()) {
+        return displayName;
+    }
+    const QString ext = displayName.mid(lastDot + 1);
+    if(!looksLikeFileExtension(ext)) {
+        return displayName;
+    }
+    return displayName.left(lastDot);
+}
+
+QStringList TemplateLabelUtils::formatMenuLabels(
+    const QStringList& rawLabels,
+    const QHash<QString, QString>& knownDisplayNameByRaw) {
+    QStringList displayNames;
+    displayNames.reserve(rawLabels.size());
+    QStringList stems;
+    stems.reserve(rawLabels.size());
+    QHash<QString, int> stemCounts;
+
+    for(const QString& raw : rawLabels) {
+        const auto knownIt = knownDisplayNameByRaw.constFind(raw);
+        const QString display = (knownIt != knownDisplayNameByRaw.cend() && !knownIt.value().isEmpty())
+                                    ? knownIt.value()
+                                    : stripTrailingMimeDescription(raw);
+        const QString stem = stripFileExtension(display);
+        displayNames.append(display);
+        stems.append(stem);
+        stemCounts[stem.toLower()] += 1;
+    }
+
+    QStringList out;
+    out.reserve(rawLabels.size());
+    for(qsizetype i = 0; i < rawLabels.size(); ++i) {
+        const QString& stem = stems.at(i);
+        if(stemCounts.value(stem.toLower()) > 1) {
+            out.append(displayNames.at(i));
+        }
+        else {
+            out.append(stem);
+        }
+    }
+    return out;
+}
+
 } // namespace NoctaliaDesktop

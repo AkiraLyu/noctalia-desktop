@@ -392,6 +392,57 @@ void testFileManagerLaunchHelper() {
     }));
 }
 
+void testTemplateLabelUtils() {
+    CHECK(TemplateLabelUtils::stripTrailingMimeDescription(QStringLiteral("Markdown.md (Markdown document)"))
+          == QLatin1String("Markdown.md"));
+    CHECK(TemplateLabelUtils::stripTrailingMimeDescription(QStringLiteral("Notes (Draft).docx (Microsoft Word)"))
+          == QLatin1String("Notes (Draft).docx"));
+    CHECK(TemplateLabelUtils::stripTrailingMimeDescription(QStringLiteral("Archive.tar.gz (Gzip archive (compressed))"))
+          == QLatin1String("Archive.tar.gz"));
+    CHECK(TemplateLabelUtils::stripTrailingMimeDescription(QStringLiteral("Plain Text"))
+          == QLatin1String("Plain Text"));
+
+    CHECK(TemplateLabelUtils::stripFileExtension(QStringLiteral("Markdown.md")) == QLatin1String("Markdown"));
+    CHECK(TemplateLabelUtils::stripFileExtension(QStringLiteral("WPS PowerPoint.pptx")) == QLatin1String("WPS PowerPoint"));
+    CHECK(TemplateLabelUtils::stripFileExtension(QStringLiteral("Backup.tar.gz")) == QLatin1String("Backup"));
+    CHECK(TemplateLabelUtils::stripFileExtension(QStringLiteral(".bashrc")) == QLatin1String(".bashrc"));
+    CHECK(TemplateLabelUtils::stripFileExtension(QStringLiteral("v1.0 Notes")) == QLatin1String("v1.0 Notes"));
+    CHECK(TemplateLabelUtils::stripFileExtension(QStringLiteral("Plain Text")) == QLatin1String("Plain Text"));
+
+    const QStringList rawMenu = {
+        QStringLiteral("Markdown.md (Markdown document)"),
+        QStringLiteral("WPS Excel.xlsx (Microsoft Excel 工作表)"),
+        QStringLiteral("WPS PowerPoint.pptx (Microsoft Powerpoint)"),
+        QStringLiteral("WPS Word.docx (Microsoft Word)"),
+    };
+    const QStringList formatted = TemplateLabelUtils::formatMenuLabels(rawMenu);
+    CHECK(formatted == QStringList({
+        QStringLiteral("Markdown"),
+        QStringLiteral("WPS Excel"),
+        QStringLiteral("WPS PowerPoint"),
+        QStringLiteral("WPS Word"),
+    }));
+
+    // Colliding stems keep their file extension while still dropping the MIME description.
+    const QStringList colliding = {
+        QStringLiteral("Report.doc (Microsoft Word 97)"),
+        QStringLiteral("Report.docx (Microsoft Word)"),
+        QStringLiteral("Notes.md (Markdown document)"),
+    };
+    CHECK(TemplateLabelUtils::formatMenuLabels(colliding) == QStringList({
+        QStringLiteral("Report.doc"),
+        QStringLiteral("Report.docx"),
+        QStringLiteral("Notes"),
+    }));
+
+    // Known display names protect parenthetical names that have no MIME suffix.
+    const QHash<QString, QString> known = {
+        {QStringLiteral("Report (2026)"), QStringLiteral("Report (2026)")},
+    };
+    CHECK(TemplateLabelUtils::formatMenuLabels({QStringLiteral("Report (2026)")}, known)
+          == QStringList({QStringLiteral("Report (2026)")}));
+}
+
 } // namespace
 
 int main() {
@@ -401,6 +452,7 @@ int main() {
     testColorTagHelpers();
     testNativeXattrRoundTrip();
     testFileManagerLaunchHelper();
+    testTemplateLabelUtils();
 
     if(g_failures > 0) {
         std::cerr << g_failures << " test failure(s)\n";
