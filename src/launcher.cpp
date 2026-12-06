@@ -55,12 +55,14 @@ bool ExternalLauncher::openUrisExternally(const QStringList& uris, const QString
 
     Fm::GAppInfoPtr defaultApp{g_app_info_get_default_for_type("inode/directory", FALSE), false};
     if(defaultApp && !isSelfDesktopId(g_app_info_get_id(defaultApp.get()))) {
-        GList* uriList = nullptr;
         QList<QByteArray> storage;
         storage.reserve(uris.size());
         for(const QString& uri : uris) {
             storage.append(uri.toUtf8());
-            uriList = g_list_append(uriList, storage.last().data());
+        }
+        GList* uriList = nullptr;
+        for(const QByteArray& bytes : std::as_const(storage)) {
+            uriList = g_list_append(uriList, const_cast<char*>(bytes.constData()));
         }
         GError* rawErr = nullptr;
         const gboolean launched = g_app_info_launch_uris(defaultApp.get(), uriList, nullptr, &rawErr);
@@ -117,19 +119,23 @@ bool ExternalLauncher::openFolder(GAppLaunchContext* ctx, const Fm::FileInfoList
             if(!info) {
                 continue;
             }
-            GFile* gfile = info->path().gfile().get();
-            if(gfile) {
+            // Keep the by-value FilePath alive across g_object_ref(); info->path() creates
+            // a fresh refcount-1 GFile for directory children via dirPath_.child().
+            const Fm::FilePath filePath = info->path();
+            if(GFile* gfile = filePath.gfile().get()) {
                 files = g_list_append(files, g_object_ref(gfile));
             }
         }
-        GError* rawErr = nullptr;
-        const gboolean ok = g_app_info_launch(defaultApp.get(), files, ctx, &rawErr);
-        g_list_free_full(files, g_object_unref);
-        if(ok) {
-            return true;
-        }
-        if(rawErr) {
-            g_error_free(rawErr);
+        if(files != nullptr) {
+            GError* rawErr = nullptr;
+            const gboolean ok = g_app_info_launch(defaultApp.get(), files, ctx, &rawErr);
+            g_list_free_full(files, g_object_unref);
+            if(ok) {
+                return true;
+            }
+            if(rawErr) {
+                g_error_free(rawErr);
+            }
         }
     }
 
