@@ -10,10 +10,15 @@
 #include "phase5core.h"
 
 #include <QCoreApplication>
+#include <QFileInfo>
+#include <QProcess>
 #include <QSet>
+#include <QUrl>
 
 #include <cerrno>
 #include <cstring>
+#include <optional>
+#include <utility>
 
 #ifdef __linux__
 #include <sys/xattr.h>
@@ -354,6 +359,343 @@ bool FileTagUtils::writeNativeTags(
     }
     return false;
 #endif
+}
+
+namespace {
+
+struct NewWindowFlagSpec {
+    const char* flag;
+    const char* alias; // Optional short flag equivalent (e.g. "-n" or "-w")
+};
+
+std::optional<NewWindowFlagSpec> matchNewWindowSpec(
+    const QString& desktopId,
+    const QString& programName) {
+    const QString normId = FileManagerLaunchHelper::normalizeDesktopAppId(desktopId).toLower();
+    const QString base = QFileInfo(programName.trimmed()).fileName().toLower();
+    const auto matches = [&](QLatin1String target) {
+        return normId == target || base == target;
+    };
+
+    if(matches(QLatin1String("org.kde.dolphin")) || matches(QLatin1String("dolphin"))) {
+        return NewWindowFlagSpec{"--new-window", nullptr};
+    }
+    if(matches(QLatin1String("pcmanfm-qt")) || matches(QLatin1String("pcmanfm"))) {
+        return NewWindowFlagSpec{"--new-window", "-n"};
+    }
+    if(matches(QLatin1String("org.gnome.nautilus")) || matches(QLatin1String("nautilus"))) {
+        return NewWindowFlagSpec{"--new-window", "-w"};
+    }
+    return std::nullopt;
+}
+
+bool isShellOrGenericWrapper(const QString& lowerBase) {
+    return lowerBase == QLatin1String("sh")
+           || lowerBase == QLatin1String("bash")
+           || lowerBase == QLatin1String("zsh")
+           || lowerBase == QLatin1String("dash")
+           || lowerBase == QLatin1String("fish")
+           || lowerBase == QLatin1String("dbus-launch");
+}
+
+// Finds the index in `parts` after which an application CLI flag (such as --new-window)
+// should be injected, accounting for `env VAR=val <prog>` and `flatpak run ... <appId>`.
+// Returns -1 when the command uses an opaque wrapper whose argument layout cannot be inferred.
+qsizetype findExecutableTokenIndex(const QStringList& parts, QString* outEffectiveName) {
+    if(parts.isEmpty()) {
+        return -1;
+    }
+    const QString base0 = QFileInfo(parts.constFirst()).fileName().toLower();
+    if(base0 == QLatin1String("env")) {
+        qsizetype i = 1;
+        while(i < parts.size()) {
+            const QString& tok = parts.at(i);
+            if(tok == QLatin1String("--")) {
+                ++i;
+                break;
+            }
+            if(tok == QLatin1String("-u") || tok == QLatin1String("-C")
+               || tok == QLatin1String("--unset") || tok == QLatin1String("--chdir")) {
+                i += 2;
+                continue;
+            }
+            if(tok.startsWith(QLatin1Char('-'))) {
+                ++i;
+                continue;
+            }
+            if(tok.contains(QLatin1Char('='))) {
+                ++i;
+                continue;
+            }
+            break;
+        }
+        if(i >= parts.size()) {
+            return -1;
+        }
+        const QString innerBase = QFileInfo(parts.at(i)).fileName().toLower();
+        if(isShellOrGenericWrapper(innerBase) || innerBase == QLatin1String("flatpak")) {
+            return -1;
+        }
+        if(outEffectiveName) {
+            *outEffectiveName = parts.at(i);
+        }
+        return i;
+    }
+    if(base0 == QLatin1String("flatpak")) {
+        if(parts.size() < 3 || parts.at(1) != QLatin1String("run")) {
+            return -1;
+        }
+        qsizetype i = 2;
+        while(i < parts.size() && parts.at(i).startsWith(QLatin1Char('-'))) {
+            ++i;
+        }
+        if(i >= parts.size()) {
+            return -1;
+        }
+        QString ref = parts.at(i);
+        const qsizetype slash = ref.indexOf(QLatin1Char('/'));
+        if(slash > 0) {
+            ref = ref.left(slash);
+        }
+        if(outEffectiveName) {
+            *outEffectiveName = ref;
+        }
+        return i;
+    }
+    if(isShellOrGenericWrapper(base0)) {
+        return -1;
+    }
+    if(outEffectiveName) {
+        *outEffectiveName = parts.constFirst();
+    }
+    return 0;
+}
+
+QString targetAsLocalPath(const QString& target) {
+    const QUrl url(target);
+    if(url.isValid() && url.isLocalFile()) {
+        return url.toLocalFile();
+    }
+    return target;
+}
+
+bool tokenContainsTargetFieldCode(const QString& token) {
+    for(qsizetype i = 0; i + 1 < token.size(); ++i) {
+        if(token.at(i) != QLatin1Char('%')) {
+            continue;
+        }
+        const QChar code = token.at(i + 1);
+        if(code == QLatin1Char('%')) {
+            ++i;
+            continue;
+        }
+        if(code == QLatin1Char('u') || code == QLatin1Char('U')
+           || code == QLatin1Char('f') || code == QLatin1Char('F')) {
+            return true;
+        }
+        ++i;
+    }
+    return false;
+}
+
+ResolvedLaunchCommand buildCommandInternal(
+    const QString& commandLine,
+    const QStringList& targets,
+    const QString& desktopId,
+    bool preferNewWindow,
+    bool expandFieldCodes,
+    const QString& iconName,
+    const QString& appName) {
+
+    ResolvedLaunchCommand result;
+    QStringList parts = QProcess::splitCommand(commandLine.trimmed());
+    if(parts.isEmpty()) {
+        return result;
+    }
+
+    QString effectiveProgram;
+    const qsizetype execIdx = findExecutableTokenIndex(parts, &effectiveProgram);
+    if(execIdx >= 0) {
+        const auto spec = matchNewWindowSpec(desktopId, effectiveProgram);
+        if(spec.has_value()) {
+            const QLatin1String primaryFlag(spec->flag);
+            const QLatin1String aliasFlag(spec->alias ? spec->alias : "");
+            bool alreadyPresent = false;
+            for(qsizetype i = execIdx + 1; i < parts.size(); ++i) {
+                const QString& arg = parts.at(i);
+                if(arg == QLatin1String("--")) {
+                    break;
+                }
+                if(arg == primaryFlag || (!aliasFlag.isEmpty() && arg == aliasFlag)) {
+                    alreadyPresent = true;
+                    break;
+                }
+            }
+            if(alreadyPresent) {
+                result.hasNewWindowFlag = true;
+            }
+            else if(preferNewWindow) {
+                parts.insert(execIdx + 1, QString(primaryFlag));
+                result.insertedNewWindowFlag = true;
+                result.hasNewWindowFlag = true;
+            }
+        }
+    }
+
+    result.program = parts.takeFirst();
+
+    bool insertedTargets = false;
+    if(expandFieldCodes) {
+        for(const QString& tok : std::as_const(parts)) {
+            if(tok == QLatin1String("%u") || tok == QLatin1String("%U")) {
+                result.arguments.append(targets);
+                insertedTargets = true;
+                continue;
+            }
+            if(tok == QLatin1String("%f") || tok == QLatin1String("%F")) {
+                for(const QString& t : targets) {
+                    result.arguments.append(targetAsLocalPath(t));
+                }
+                insertedTargets = true;
+                continue;
+            }
+            if(tok == QLatin1String("%i")) {
+                if(!iconName.isEmpty()) {
+                    result.arguments.append(QStringLiteral("--icon"));
+                    result.arguments.append(iconName);
+                }
+                continue;
+            }
+            if(tok == QLatin1String("%c")) {
+                if(!appName.isEmpty()) {
+                    result.arguments.append(appName);
+                }
+                continue;
+            }
+            if(tok == QLatin1String("%k") || tok == QLatin1String("%d") || tok == QLatin1String("%D")
+               || tok == QLatin1String("%n") || tok == QLatin1String("%N")
+               || tok == QLatin1String("%v") || tok == QLatin1String("%m")) {
+                continue;
+            }
+            if(!tok.contains(QLatin1Char('%'))) {
+                result.arguments.append(tok);
+                continue;
+            }
+            QString expanded;
+            expanded.reserve(tok.size());
+            for(qsizetype i = 0; i < tok.size(); ++i) {
+                if(tok.at(i) == QLatin1Char('%') && i + 1 < tok.size()) {
+                    const QChar code = tok.at(i + 1);
+                    ++i;
+                    if(code == QLatin1Char('%')) {
+                        expanded.append(QLatin1Char('%'));
+                    }
+                    else if(code == QLatin1Char('u') || code == QLatin1Char('U')) {
+                        if(!targets.isEmpty()) {
+                            expanded.append(targets.constFirst());
+                        }
+                        insertedTargets = true;
+                    }
+                    else if(code == QLatin1Char('f') || code == QLatin1Char('F')) {
+                        if(!targets.isEmpty()) {
+                            expanded.append(targetAsLocalPath(targets.constFirst()));
+                        }
+                        insertedTargets = true;
+                    }
+                    else if(code == QLatin1Char('c')) {
+                        expanded.append(appName);
+                    }
+                    else if(code == QLatin1Char('i') || code == QLatin1Char('k')
+                            || code == QLatin1Char('d') || code == QLatin1Char('D')
+                            || code == QLatin1Char('n') || code == QLatin1Char('N')
+                            || code == QLatin1Char('v') || code == QLatin1Char('m')) {
+                        // Omit desktop-entry metadata / deprecated inline field codes.
+                    }
+                    else {
+                        expanded.append(QLatin1Char('%'));
+                        expanded.append(code);
+                    }
+                }
+                else {
+                    expanded.append(tok.at(i));
+                }
+            }
+            result.arguments.append(expanded);
+        }
+    }
+    else {
+        result.arguments = parts;
+    }
+
+    if(!insertedTargets && !targets.isEmpty()) {
+        result.arguments.append(targets);
+    }
+    return result;
+}
+
+} // namespace
+
+QString FileManagerLaunchHelper::normalizeDesktopAppId(const QString& desktopId) {
+    QString cleaned = desktopId.trimmed();
+    if(cleaned.endsWith(QLatin1String(".desktop"), Qt::CaseInsensitive)) {
+        cleaned.chop(8);
+    }
+    return cleaned;
+}
+
+QString FileManagerLaunchHelper::inferAppIdForProgram(const QString& programOrCommand) {
+    const QStringList parts = QProcess::splitCommand(programOrCommand.trimmed());
+    QString effective;
+    if(findExecutableTokenIndex(parts, &effective) < 0) {
+        return QString();
+    }
+    const QString lower = QFileInfo(effective).fileName().toLower();
+    if(lower == QLatin1String("dolphin") || lower == QLatin1String("org.kde.dolphin")) {
+        return QStringLiteral("org.kde.dolphin");
+    }
+    if(lower == QLatin1String("nautilus") || lower == QLatin1String("org.gnome.nautilus")) {
+        return QStringLiteral("org.gnome.Nautilus");
+    }
+    if(lower == QLatin1String("pcmanfm-qt")) {
+        return QStringLiteral("pcmanfm-qt");
+    }
+    if(lower == QLatin1String("pcmanfm")) {
+        return QStringLiteral("pcmanfm");
+    }
+    return QString();
+}
+
+QString FileManagerLaunchHelper::newWindowFlagFor(const QString& desktopId, const QString& programName) {
+    const auto spec = matchNewWindowSpec(desktopId, programName);
+    return spec.has_value() ? QString::fromLatin1(spec->flag) : QString();
+}
+
+bool FileManagerLaunchHelper::execLineHasTargetFieldCode(const QString& execLine) {
+    const QStringList parts = QProcess::splitCommand(execLine.trimmed());
+    for(qsizetype i = 1; i < parts.size(); ++i) {
+        if(tokenContainsTargetFieldCode(parts.at(i))) {
+            return true;
+        }
+    }
+    return false;
+}
+
+ResolvedLaunchCommand FileManagerLaunchHelper::buildCommandFromExecLine(
+    const QString& execLine,
+    const QStringList& targets,
+    const QString& desktopId,
+    bool preferNewWindow,
+    const QString& iconName,
+    const QString& appName) {
+    return buildCommandInternal(execLine, targets, desktopId, preferNewWindow, true, iconName, appName);
+}
+
+ResolvedLaunchCommand FileManagerLaunchHelper::buildCustomCommand(
+    const QString& commandLine,
+    const QStringList& targets,
+    bool preferNewWindow) {
+    const bool expand = execLineHasTargetFieldCode(commandLine);
+    return buildCommandInternal(commandLine, targets, QString(), preferNewWindow, expand, QString(), QString());
 }
 
 } // namespace NoctaliaDesktop

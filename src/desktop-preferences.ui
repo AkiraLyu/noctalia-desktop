@@ -357,6 +357,23 @@
            </widget>
           </item>
           <item>
+           <layout class="QHBoxLayout" name="springLoadedNewWindowLayout">
+            <property name="leftMargin">
+             <number>22</number>
+            </property>
+            <item>
+             <widget class="QCheckBox" name="springLoadedNewWindow">
+              <property name="toolTip">
+               <string>Pass a new-window flag (e.g. dolphin --new-window) when hovering while dragging so the window appears on the current workspace instead of opening a tab elsewhere.</string>
+              </property>
+              <property name="text">
+               <string>Open spring-loaded folders in a new window</string>
+              </property>
+             </widget>
+            </item>
+           </layout>
+          </item>
+          <item>
            <layout class="QHBoxLayout" name="springLoadedDelayLayout">
             <property name="leftMargin">
              <number>22</number>

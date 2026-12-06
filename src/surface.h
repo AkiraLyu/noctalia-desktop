@@ -17,9 +17,13 @@
 #include <QString>
 #include <QVector>
 
+#include <cstdint>
+#include <functional>
+
 class QAbstractScrollArea;
 class QScreen;
 class QWidget;
+class QWindow;
 
 namespace NoctaliaDesktop {
 
@@ -63,6 +67,18 @@ public:
 
     // Updates mutable wlr-layer-shell properties when settings change at runtime.
     static void updateWaylandLayer(QWidget* widget, const SurfaceConfig& config);
+
+    // Returns the latest Wayland seat input serial seen by window, or 0 outside Wayland / without KF6WindowSystem.
+    static std::uint32_t lastInputSerial(QWindow* window);
+
+    // Requests an xdg_activation_v1 startup token asynchronously on Wayland and invokes callback
+    // exactly once (with an empty string if unavailable, off-Wayland, or timed out).
+    static void requestActivationToken(
+        QWindow* window,
+        const QString& appId,
+        std::function<void(const QString& token)> callback,
+        std::uint32_t explicitSerial = 0,
+        int timeoutMs = 150);
 };
 
 } // namespace NoctaliaDesktop

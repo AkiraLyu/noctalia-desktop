@@ -984,10 +984,13 @@ void Application::openFolderInTerminal(const Fm::FilePath& path) {
     }
 }
 
-void Application::openDesktopInFileManager() {
+void Application::openDesktopInFileManager(QWindow* sourceWindow) {
     const QString desktopDir = XdgDir::readDesktopDir();
     const QString uri = QUrl::fromLocalFile(desktopDir).toString();
-    ExternalLauncher::openUrisExternally({uri}, settings_.fileManager());
+    FolderLaunchOptions opts;
+    opts.fileManagerOverride = settings_.fileManager();
+    opts.sourceWindow = sourceWindow;
+    ExternalLauncher::openUrisExternally({uri}, opts);
 }
 
 void Application::onScreenAdded(QScreen* newScreen) {

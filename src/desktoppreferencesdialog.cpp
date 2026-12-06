@@ -118,10 +118,13 @@ DesktopPreferencesDialog::DesktopPreferencesDialog(QWidget* parent, Qt::WindowFl
     ui_.returnKeyRenames->setChecked(settings.returnKeyRenames());
     ui_.clickLabelToRename->setChecked(settings.clickLabelToRename());
     ui_.springLoadedFolders->setChecked(settings.springLoadedFolders());
+    ui_.springLoadedNewWindow->setChecked(settings.springLoadedNewWindow());
+    ui_.springLoadedNewWindow->setEnabled(settings.springLoadedFolders());
     ui_.springLoadedDelay->setValue(settings.springLoadedDelayMs());
     ui_.springLoadedDelayLabel->setEnabled(settings.springLoadedFolders());
     ui_.springLoadedDelay->setEnabled(settings.springLoadedFolders());
     connect(ui_.springLoadedFolders, &QCheckBox::toggled, this, [this](bool enabled) {
+        ui_.springLoadedNewWindow->setEnabled(enabled);
         ui_.springLoadedDelayLabel->setEnabled(enabled);
         ui_.springLoadedDelay->setEnabled(enabled);
     });
@@ -511,6 +514,7 @@ void DesktopPreferencesDialog::applySettings() {
     settings.setReturnKeyRenames(ui_.returnKeyRenames->isChecked());
     settings.setClickLabelToRename(ui_.clickLabelToRename->isChecked());
     settings.setSpringLoadedFolders(ui_.springLoadedFolders->isChecked());
+    settings.setSpringLoadedNewWindow(ui_.springLoadedNewWindow->isChecked());
     settings.setSpringLoadedDelayMs(ui_.springLoadedDelay->value());
 
     settings.setLayoutAnchor(static_cast<LayoutAnchor>(ui_.layoutAnchor->currentData().toInt()));

@@ -77,6 +77,39 @@ public:
         QString* outError = nullptr);
 };
 
+struct ResolvedLaunchCommand {
+    QString program;
+    QStringList arguments;
+    bool insertedNewWindowFlag = false;
+    bool hasNewWindowFlag = false;
+
+    bool isValid() const { return !program.isEmpty(); }
+};
+
+// Pure helpers for constructing external file-manager commands (e.g. spring-loaded
+// folders opening a fresh window on the active Wayland workspace) and resolving
+// xdg_activation_v1 app_ids.
+class FileManagerLaunchHelper {
+public:
+    static QString normalizeDesktopAppId(const QString& desktopId);
+    static QString inferAppIdForProgram(const QString& programOrCommand);
+    static QString newWindowFlagFor(const QString& desktopId, const QString& programName);
+    static bool execLineHasTargetFieldCode(const QString& execLine);
+
+    static ResolvedLaunchCommand buildCommandFromExecLine(
+        const QString& execLine,
+        const QStringList& targets,
+        const QString& desktopId = QString(),
+        bool preferNewWindow = false,
+        const QString& iconName = QString(),
+        const QString& appName = QString());
+
+    static ResolvedLaunchCommand buildCustomCommand(
+        const QString& commandLine,
+        const QStringList& targets,
+        bool preferNewWindow = false);
+};
+
 } // namespace NoctaliaDesktop
 
 #endif // NOCTALIA_DESKTOP_PHASE5CORE_H

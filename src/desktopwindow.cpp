@@ -220,6 +220,7 @@ DesktopWindow::DesktopWindow(int screenIndex, const QString& screenName)
       springLoadTargetIndex_(),
       springLoadedThisHover_(false),
       springPulseOn_(false),
+      dragStartInputSerial_(0),
       dropRect_(),
       filesToTrust_() {
 
@@ -229,6 +230,7 @@ DesktopWindow::DesktopWindow(int screenIndex, const QString& screenName)
     const QString titleSuffix = screenName_.isEmpty() ? QString::number(screenIndex_) : screenName_;
     setWindowTitle(QStringLiteral("noctalia-desktop-") + titleSuffix);
 
+    fileLauncher_.setSourceWidget(this);
     DesktopView::setFileLauncher(&fileLauncher_);
 
     listView_ = static_cast<Fm::FolderViewListView*>(childView());
@@ -1897,11 +1899,28 @@ void DesktopWindow::onSpringLoadTimeout() {
     if(!dropRect_.isNull()) {
         updateViewportForRect(dropRect_);
     }
-    if(info && (info->isDir() || volumeForFile(info).has_value())) {
-        Fm::FileInfoList toOpen;
-        toOpen.push_back(info);
-        fileLauncher_.launchFiles(nullptr, std::move(toOpen));
+    if(!info) {
+        return;
     }
+    QString targetUri;
+    if(const auto vol = volumeForFile(info); vol.has_value()) {
+        targetUri = vol->rootUri;
+    }
+    else if(info->isDir()) {
+        if(auto uri = info->path().uri()) {
+            targetUri = QString::fromUtf8(uri.get());
+        }
+    }
+    if(targetUri.isEmpty()) {
+        return;
+    }
+    const auto* app = static_cast<Application*>(qApp);
+    FolderLaunchOptions opts;
+    opts.fileManagerOverride = fileLauncher_.fileManagerOverride();
+    opts.preferNewWindow = !app || app->settings().springLoadedNewWindow();
+    opts.sourceWindow = windowHandle();
+    opts.inputSerial = dragStartInputSerial_;
+    ExternalLauncher::openUrisExternally({targetUri}, opts);
 }
 
 void DesktopWindow::prepareFolderMenu(Fm::FolderMenu* menu) {
@@ -3545,6 +3564,9 @@ bool DesktopWindow::eventFilter(QObject* watched, QEvent* event) {
             paintDropIndicator();
             break;
         case QEvent::MouseButtonPress: {
+            if(const std::uint32_t serial = DesktopSurface::lastInputSerial(windowHandle()); serial != 0) {
+                dragStartInputSerial_ = serial;
+            }
             auto* me = static_cast<QMouseEvent*>(event);
             const QPoint pt = me->position().toPoint();
             if(freeMode) {
@@ -3902,6 +3924,9 @@ bool DesktopWindow::eventFilter(QObject* watched, QEvent* event) {
             break;
         }
         case QEvent::DragEnter:
+            if(const std::uint32_t serial = DesktopSurface::lastInputSerial(windowHandle()); serial != 0) {
+                dragStartInputSerial_ = serial;
+            }
             cancelPendingLabelRename();
             pendingExpandStackKey_.clear();
             pressedStackHeaderKey_.clear();
@@ -4297,6 +4322,9 @@ void DesktopWindow::startFreeDrag(const QModelIndex& primaryIdx) {
         hasDragGrabOffset_ = false;
         return;
     }
+    if(const std::uint32_t serial = DesktopSurface::lastInputSerial(windowHandle()); serial != 0) {
+        dragStartInputSerial_ = serial;
+    }
 
     if(QItemSelectionModel* selModel = selectionModel()) {
         if(!selModel->isSelected(primaryIdx)) {
@@ -4358,6 +4386,7 @@ void DesktopWindow::startFreeDrag(const QModelIndex& primaryIdx) {
         updateViewportForRect(draggedUnion);
     }
     cancelSpringLoad();
+    dragStartInputSerial_ = 0;
     if(!dropRect_.isNull()) {
         const QRect prevDrop = dropRect_;
         dropRect_ = QRect();
@@ -4519,6 +4548,7 @@ void DesktopWindow::paintDropIndicator(QPainter* existingPainter) {
 
 void DesktopWindow::childDropEvent(QDropEvent* e) {
     cancelSpringLoad();
+    dragStartInputSerial_ = 0;
     const LayoutConfig cfg = buildLayoutConfig(getDesktopScreen());
     const QMimeData* mimeData = e->mimeData();
     const QModelIndex curIdx = listView_->currentIndex();

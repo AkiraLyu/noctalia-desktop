@@ -309,6 +309,7 @@ private:
     QPersistentModelIndex springLoadTargetIndex_;
     bool springLoadedThisHover_;
     bool springPulseOn_;
+    std::uint32_t dragStartInputSerial_;
     QRect dropRect_;
     QStringList filesToTrust_;
 };

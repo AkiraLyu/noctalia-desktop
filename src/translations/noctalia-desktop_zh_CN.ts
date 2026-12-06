@@ -259,7 +259,7 @@ Examples: AudioVideo, Audio, Video, Development, Education, Game, Graphics, Netw
     </message>
     <message>
         <location line="+19"/>
-        <location line="+366"/>
+        <location line="+383"/>
         <location line="+23"/>
         <location line="+27"/>
         <location line="+10"/>
@@ -270,7 +270,7 @@ Examples: AudioVideo, Audio, Video, Development, Education, Game, Graphics, Netw
         <translation> px</translation>
     </message>
     <message>
-        <location line="-524"/>
+        <location line="-541"/>
         <source>Halo strength:</source>
         <translation>光晕强度：</translation>
     </message>
@@ -361,6 +361,16 @@ Examples: AudioVideo, Audio, Video, Development, Education, Game, Graphics, Netw
     </message>
     <message>
         <location line="+12"/>
+        <source>Pass a new-window flag (e.g. dolphin --new-window) when hovering while dragging so the window appears on the current workspace instead of opening a tab elsewhere.</source>
+        <translation>拖拽悬停打开时传递新窗口参数（如 dolphin --new-window），使窗口直接弹出在当前工作区，而不是在其他工作区打开新标签页。</translation>
+    </message>
+    <message>
+        <location line="+3"/>
+        <source>Open spring-loaded folders in a new window</source>
+        <translation>悬停自动打开时使用新窗口</translation>
+    </message>
+    <message>
+        <location line="+14"/>
         <source>Hover delay:</source>
         <translation>悬停延迟：</translation>
     </message>
@@ -906,7 +916,7 @@ Examples: AudioVideo, Audio, Video, Development, Education, Game, Graphics, Netw
         <translation>柔和 360° 模糊光晕（无边框）</translation>
     </message>
     <message>
-        <location line="+50"/>
+        <location line="+53"/>
         <source>Top-Right (macOS style)</source>
         <translation>右上角（macOS 风格）</translation>
     </message>
@@ -1077,12 +1087,12 @@ Examples: AudioVideo, Audio, Video, Development, Education, Game, Graphics, Netw
     </message>
     <message>
         <location line="+49"/>
-        <location line="+31"/>
+        <location line="+32"/>
         <source>Open in Termina&amp;l</source>
         <translation>在终端中打开(&amp;T)</translation>
     </message>
     <message>
-        <location line="-9"/>
+        <location line="-10"/>
         <source>Open in &amp;File Manager</source>
         <translation>在文件管理器中打开(&amp;F)</translation>
     </message>
@@ -1090,7 +1100,7 @@ Examples: AudioVideo, Audio, Video, Development, Education, Game, Graphics, Netw
 <context>
     <name>NoctaliaDesktop::DesktopWindow</name>
     <message>
-        <location filename="../desktopwindow.cpp" line="+967"/>
+        <location filename="../desktopwindow.cpp" line="+969"/>
         <source>Trash</source>
         <translation>回收站</translation>
     </message>
@@ -1174,23 +1184,23 @@ Examples: AudioVideo, Audio, Video, Development, Education, Game, Graphics, Netw
     </message>
     <message>
         <location line="+20"/>
-        <location line="+646"/>
+        <location line="+663"/>
         <source>Collapse &quot;%1&quot; Stack</source>
         <translation>收起“%1”叠放</translation>
     </message>
     <message>
-        <location line="-549"/>
+        <location line="-566"/>
         <source>Move to Display</source>
         <translation>移至显示器</translation>
     </message>
     <message>
         <location line="+52"/>
-        <location line="+481"/>
+        <location line="+498"/>
         <source>Tags</source>
         <translation>标签</translation>
     </message>
     <message>
-        <location line="-444"/>
+        <location line="-461"/>
         <location line="+57"/>
         <location line="+36"/>
         <source>Unable to Update Tags</source>
@@ -1241,7 +1251,7 @@ Examples: AudioVideo, Audio, Video, Development, Education, Game, Graphics, Netw
         <translation>无法在 %2 中创建文件夹“%1”。</translation>
     </message>
     <message>
-        <location line="+152"/>
+        <location line="+169"/>
         <source>Create Launcher...</source>
         <translation>创建启动器...</translation>
     </message>
@@ -1400,7 +1410,7 @@ Examples: AudioVideo, Audio, Video, Development, Education, Game, Graphics, Netw
 <context>
     <name>NoctaliaDesktop::FileTagUtils</name>
     <message>
-        <location filename="../phase5core.cpp" line="+110"/>
+        <location filename="../phase5core.cpp" line="+115"/>
         <source>Red</source>
         <translation>红色</translation>
     </message>

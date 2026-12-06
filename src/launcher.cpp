@@ -10,18 +10,154 @@
 
 #include "launcher.h"
 
+#include "phase5core.h"
+#include "surface.h"
+
 #include <QDesktopServices>
 #include <QProcess>
+#include <QProcessEnvironment>
 #include <QUrl>
+#include <QWidget>
+#include <QWindow>
 
 #include <cstring>
+#include <memory>
 #include <utility>
+
+#include <gio/gdesktopappinfo.h>
 #include <libfm-qt6/core/filepath.h>
 
 namespace NoctaliaDesktop {
 
+namespace {
+
+bool launchResolvedCommand(const ResolvedLaunchCommand& cmd, const QString& activationToken) {
+    if(!cmd.isValid()) {
+        return false;
+    }
+    QProcess proc;
+    proc.setProgram(cmd.program);
+    proc.setArguments(cmd.arguments);
+    if(!activationToken.isEmpty()) {
+        QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+        env.insert(QStringLiteral("XDG_ACTIVATION_TOKEN"), activationToken);
+        env.insert(QStringLiteral("DESKTOP_STARTUP_ID"), activationToken);
+        proc.setProcessEnvironment(env);
+    }
+    return proc.startDetached();
+}
+
+GAppLaunchContext* createLaunchContext(const QString& activationToken) {
+    GAppLaunchContext* ctx = g_app_launch_context_new();
+    if(ctx && !activationToken.isEmpty()) {
+        const QByteArray tokenUtf8 = activationToken.toUtf8();
+        g_app_launch_context_setenv(ctx, "XDG_ACTIVATION_TOKEN", tokenUtf8.constData());
+        g_app_launch_context_setenv(ctx, "DESKTOP_STARTUP_ID", tokenUtf8.constData());
+    }
+    return ctx;
+}
+
+// Reads [Desktop Action new-window] (or NewWindow) Exec= when the action accepts target URIs/paths.
+QString readNewWindowActionExec(GAppInfo* appInfo) {
+    if(!appInfo || !G_IS_DESKTOP_APP_INFO(appInfo)) {
+        return QString();
+    }
+    GDesktopAppInfo* desktopInfo = G_DESKTOP_APP_INFO(appInfo);
+    const gchar* const* actions = g_desktop_app_info_list_actions(desktopInfo);
+    if(!actions) {
+        return QString();
+    }
+    QString matchedAction;
+    for(int i = 0; actions[i] != nullptr; ++i) {
+        const QString act = QString::fromUtf8(actions[i]);
+        if(act.compare(QLatin1String("new-window"), Qt::CaseInsensitive) == 0
+           || act.compare(QLatin1String("NewWindow"), Qt::CaseInsensitive) == 0) {
+            matchedAction = act;
+            break;
+        }
+    }
+    if(matchedAction.isEmpty()) {
+        return QString();
+    }
+    const char* filename = g_desktop_app_info_get_filename(desktopInfo);
+    if(!filename || filename[0] == '\0') {
+        return QString();
+    }
+    GKeyFile* kf = g_key_file_new();
+    QString execLine;
+    if(g_key_file_load_from_file(kf, filename, G_KEY_FILE_NONE, nullptr)) {
+        const QByteArray group = QByteArrayLiteral("Desktop Action ") + matchedAction.toUtf8();
+        if(gchar* rawExec = g_key_file_get_string(kf, group.constData(), "Exec", nullptr)) {
+            const QString candidate = QString::fromUtf8(rawExec).trimmed();
+            g_free(rawExec);
+            if(FileManagerLaunchHelper::execLineHasTargetFieldCode(candidate)) {
+                execLine = candidate;
+            }
+        }
+    }
+    g_key_file_free(kf);
+    return execLine;
+}
+
+bool launchDefaultAppInNewWindow(
+    GAppInfo* defaultApp,
+    const QString& desktopId,
+    const QStringList& uris,
+    const QString& activationToken) {
+    if(!defaultApp) {
+        return false;
+    }
+
+    const char* rawCmd = g_app_info_get_commandline(defaultApp);
+    const char* rawName = g_app_info_get_name(defaultApp);
+    const QString appName = rawName ? QString::fromUtf8(rawName) : QString();
+    QString iconName;
+    if(GIcon* icon = g_app_info_get_icon(defaultApp)) {
+        if(gchar* iconStr = g_icon_to_string(icon)) {
+            iconName = QString::fromUtf8(iconStr);
+            g_free(iconStr);
+        }
+    }
+
+    if(rawCmd && rawCmd[0] != '\0') {
+        const QString cmdLine = QString::fromUtf8(rawCmd);
+        const ResolvedLaunchCommand cmd = FileManagerLaunchHelper::buildCommandFromExecLine(
+            cmdLine,
+            uris,
+            desktopId,
+            true,
+            iconName,
+            appName);
+        if(cmd.isValid() && cmd.hasNewWindowFlag) {
+            if(launchResolvedCommand(cmd, activationToken)) {
+                return true;
+            }
+        }
+    }
+
+    const QString actionExec = readNewWindowActionExec(defaultApp);
+    if(!actionExec.isEmpty()) {
+        const ResolvedLaunchCommand cmd = FileManagerLaunchHelper::buildCommandFromExecLine(
+            actionExec,
+            uris,
+            desktopId,
+            false,
+            iconName,
+            appName);
+        if(cmd.isValid() && launchResolvedCommand(cmd, activationToken)) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+} // namespace
+
 ExternalLauncher::ExternalLauncher()
-    : Fm::FileLauncher() {
+    : Fm::FileLauncher(),
+      fileManagerOverride_(),
+      sourceWidget_() {
 }
 
 ExternalLauncher::~ExternalLauncher() = default;
@@ -34,27 +170,47 @@ bool ExternalLauncher::isSelfDesktopId(const char* appId) {
            || std::strcmp(appId, "noctalia-desktop-pref.desktop") == 0;
 }
 
-bool ExternalLauncher::launchWithCustomCommand(const QString& command, const QStringList& targets) {
-    QStringList parts = QProcess::splitCommand(command.trimmed());
-    if(parts.isEmpty()) {
-        return false;
+QString ExternalLauncher::resolveTargetAppId(const QString& fileManagerOverride) {
+    const QString trimmed = fileManagerOverride.trimmed();
+    if(!trimmed.isEmpty()) {
+        return FileManagerLaunchHelper::inferAppIdForProgram(trimmed);
     }
-    const QString program = parts.takeFirst();
-    parts.append(targets);
-    return QProcess::startDetached(program, parts);
+    Fm::GAppInfoPtr defaultApp{g_app_info_get_default_for_type("inode/directory", FALSE), false};
+    if(defaultApp) {
+        const char* rawId = g_app_info_get_id(defaultApp.get());
+        if(rawId && !isSelfDesktopId(rawId)) {
+            return FileManagerLaunchHelper::normalizeDesktopAppId(QString::fromUtf8(rawId));
+        }
+    }
+    return QString();
 }
 
-bool ExternalLauncher::openUrisExternally(const QStringList& uris, const QString& fileManagerOverride) {
+bool ExternalLauncher::launchUrisWithToken(
+    const QStringList& uris,
+    const QString& fileManagerOverride,
+    bool preferNewWindow,
+    const QString& activationToken) {
     if(uris.isEmpty()) {
         return false;
     }
 
-    if(!fileManagerOverride.trimmed().isEmpty()) {
-        return launchWithCustomCommand(fileManagerOverride, uris);
+    const QString overrideTrimmed = fileManagerOverride.trimmed();
+    if(!overrideTrimmed.isEmpty()) {
+        const ResolvedLaunchCommand cmd = FileManagerLaunchHelper::buildCustomCommand(
+            overrideTrimmed,
+            uris,
+            preferNewWindow);
+        return launchResolvedCommand(cmd, activationToken);
     }
 
     Fm::GAppInfoPtr defaultApp{g_app_info_get_default_for_type("inode/directory", FALSE), false};
     if(defaultApp && !isSelfDesktopId(g_app_info_get_id(defaultApp.get()))) {
+        const char* rawId = g_app_info_get_id(defaultApp.get());
+        const QString desktopId = rawId ? QString::fromUtf8(rawId) : QString();
+        if(preferNewWindow && launchDefaultAppInNewWindow(defaultApp.get(), desktopId, uris, activationToken)) {
+            return true;
+        }
+
         QList<QByteArray> storage;
         storage.reserve(uris.size());
         for(const QString& uri : uris) {
@@ -64,8 +220,12 @@ bool ExternalLauncher::openUrisExternally(const QStringList& uris, const QString
         for(const QByteArray& bytes : std::as_const(storage)) {
             uriList = g_list_append(uriList, const_cast<char*>(bytes.constData()));
         }
+        GAppLaunchContext* launchCtx = createLaunchContext(activationToken);
         GError* rawErr = nullptr;
-        const gboolean launched = g_app_info_launch_uris(defaultApp.get(), uriList, nullptr, &rawErr);
+        const gboolean launched = g_app_info_launch_uris(defaultApp.get(), uriList, launchCtx, &rawErr);
+        if(launchCtx) {
+            g_object_unref(launchCtx);
+        }
         g_list_free(uriList);
         if(rawErr) {
             g_error_free(rawErr);
@@ -75,10 +235,11 @@ bool ExternalLauncher::openUrisExternally(const QStringList& uris, const QString
         }
     }
 
+    GAppLaunchContext* launchCtx = createLaunchContext(activationToken);
     bool anyOpened = false;
     for(const QString& uri : uris) {
         const QByteArray uriUtf8 = uri.toUtf8();
-        if(g_app_info_launch_default_for_uri(uriUtf8.constData(), nullptr, nullptr)) {
+        if(g_app_info_launch_default_for_uri(uriUtf8.constData(), launchCtx, nullptr)) {
             anyOpened = true;
             continue;
         }
@@ -86,7 +247,47 @@ bool ExternalLauncher::openUrisExternally(const QStringList& uris, const QString
             anyOpened = true;
         }
     }
+    if(launchCtx) {
+        g_object_unref(launchCtx);
+    }
     return anyOpened;
+}
+
+bool ExternalLauncher::openUrisExternally(const QStringList& uris, const QString& fileManagerOverride) {
+    FolderLaunchOptions opts;
+    opts.fileManagerOverride = fileManagerOverride;
+    return openUrisExternally(uris, opts);
+}
+
+bool ExternalLauncher::openUrisExternally(const QStringList& uris, const FolderLaunchOptions& options) {
+    if(uris.isEmpty()) {
+        return false;
+    }
+
+    if(options.sourceWindow && DesktopSurface::isWaylandSession()) {
+        struct DispatchState {
+            bool returned = false;
+            bool syncResult = true;
+        };
+        auto state = std::make_shared<DispatchState>();
+        const QString overrideCmd = options.fileManagerOverride;
+        const bool preferNew = options.preferNewWindow;
+        const QString appId = resolveTargetAppId(overrideCmd);
+        DesktopSurface::requestActivationToken(
+            options.sourceWindow,
+            appId,
+            [uris, overrideCmd, preferNew, state](const QString& token) {
+                const bool ok = launchUrisWithToken(uris, overrideCmd, preferNew, token);
+                if(!state->returned) {
+                    state->syncResult = ok;
+                }
+            },
+            options.inputSerial);
+        state->returned = true;
+        return state->syncResult;
+    }
+
+    return launchUrisWithToken(uris, options.fileManagerOverride, options.preferNewWindow, QString());
 }
 
 bool ExternalLauncher::openFolder(GAppLaunchContext* ctx, const Fm::FileInfoList& folderInfos, Fm::GErrorPtr& err) {
@@ -106,8 +307,21 @@ bool ExternalLauncher::openFolder(GAppLaunchContext* ctx, const Fm::FileInfoList
         }
     }
 
+    QWindow* srcWin = sourceWidget_ ? sourceWidget_->windowHandle() : nullptr;
+    if(srcWin && DesktopSurface::isWaylandSession() && !uriTargets.isEmpty()) {
+        FolderLaunchOptions opts;
+        opts.fileManagerOverride = fileManagerOverride_;
+        opts.preferNewWindow = false;
+        opts.sourceWindow = srcWin;
+        return openUrisExternally(uriTargets, opts);
+    }
+
     if(!fileManagerOverride_.isEmpty()) {
-        if(launchWithCustomCommand(fileManagerOverride_, uriTargets)) {
+        const ResolvedLaunchCommand cmd = FileManagerLaunchHelper::buildCustomCommand(
+            fileManagerOverride_,
+            uriTargets,
+            false);
+        if(launchResolvedCommand(cmd, QString())) {
             return true;
         }
     }

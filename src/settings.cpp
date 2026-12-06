@@ -118,6 +118,7 @@ Settings::Settings()
       returnKeyRenames_(true),
       clickLabelToRename_(true),
       springLoadedFolders_(true),
+      springLoadedNewWindow_(true),
       springLoadedDelayMs_(800),
       screenNames_(),
       desktopFont_(),
@@ -249,6 +250,7 @@ bool Settings::loadFile(const QString& filePath) {
     returnKeyRenames_ = s.value(QStringLiteral("ReturnKeyRenames"), true).toBool();
     clickLabelToRename_ = s.value(QStringLiteral("ClickLabelToRename"), true).toBool();
     springLoadedFolders_ = s.value(QStringLiteral("SpringLoadedFolders"), true).toBool();
+    springLoadedNewWindow_ = s.value(QStringLiteral("SpringLoadedNewWindow"), true).toBool();
     setSpringLoadedDelayMs(s.value(QStringLiteral("SpringLoadedDelayMs"), 800).toInt());
     s.endGroup();
 
@@ -387,6 +389,7 @@ bool Settings::saveFile(const QString& filePath) const {
     s.setValue(QStringLiteral("ReturnKeyRenames"), returnKeyRenames_);
     s.setValue(QStringLiteral("ClickLabelToRename"), clickLabelToRename_);
     s.setValue(QStringLiteral("SpringLoadedFolders"), springLoadedFolders_);
+    s.setValue(QStringLiteral("SpringLoadedNewWindow"), springLoadedNewWindow_);
     s.setValue(QStringLiteral("SpringLoadedDelayMs"), springLoadedDelayMs_);
     s.endGroup();
 

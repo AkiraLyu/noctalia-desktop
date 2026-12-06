@@ -10,18 +10,27 @@
 #include "surface.h"
 
 #include <QAbstractScrollArea>
+#include <QCoreApplication>
+#include <QFutureWatcher>
 #include <QGuiApplication>
 #include <QPalette>
 #include <QScreen>
 #include <QStyle>
+#include <QTimer>
 #include <QVariant>
 #include <QWidget>
 #include <QWindow>
 
+#include <algorithm>
+#include <memory>
+#include <utility>
+
 #include <LayerShellQt/window.h>
 
 #ifdef NOCTALIA_DESKTOP_HAS_KWINDOWSYSTEM
+#include <KWaylandExtras>
 #include <KWindowEffects>
+#include <kwindowsystem_version.h>
 #endif
 
 #ifdef NOCTALIA_DESKTOP_HAS_WAYLAND_INPUT_REGION
@@ -273,6 +282,106 @@ void DesktopSurface::updateWaylandLayer(QWidget* widget, const SurfaceConfig& co
     if(win->isVisible()) {
         win->requestUpdate();
     }
+}
+
+std::uint32_t DesktopSurface::lastInputSerial(QWindow* window) {
+#ifdef NOCTALIA_DESKTOP_HAS_KWINDOWSYSTEM
+    if(window && isWaylandSession()) {
+        return KWaylandExtras::lastInputSerial(window);
+    }
+#else
+    Q_UNUSED(window);
+#endif
+    return 0;
+}
+
+void DesktopSurface::requestActivationToken(
+    QWindow* window,
+    const QString& appId,
+    std::function<void(const QString& token)> callback,
+    std::uint32_t explicitSerial,
+    int timeoutMs) {
+    if(!callback) {
+        return;
+    }
+#ifdef NOCTALIA_DESKTOP_HAS_KWINDOWSYSTEM
+    if(!window || !isWaylandSession() || !qApp) {
+        callback(QString());
+        return;
+    }
+
+    struct TokenRequestState {
+        bool completed = false;
+        std::function<void(const QString&)> cb;
+    };
+    auto state = std::make_shared<TokenRequestState>();
+    state->cb = std::move(callback);
+
+    auto finish = [state](const QString& token) {
+        if(state->completed) {
+            return;
+        }
+        state->completed = true;
+        auto cb = std::move(state->cb);
+        if(cb) {
+            cb(token);
+        }
+    };
+
+    const std::uint32_t serial = (explicitSerial != 0)
+                                     ? explicitSerial
+                                     : KWaylandExtras::lastInputSerial(window);
+    const int clampedTimeoutMs = std::clamp(timeoutMs, 10, 2000);
+
+#if KWINDOWSYSTEM_VERSION >= QT_VERSION_CHECK(6, 19, 0)
+    const QFuture<QString> future = (serial != 0)
+                                        ? KWaylandExtras::xdgActivationToken(window, serial, appId)
+                                        : KWaylandExtras::xdgActivationToken(window, appId);
+    if(future.isFinished()) {
+        const QString token = (future.isValid() && future.resultCount() > 0)
+                                  ? future.result()
+                                  : QString();
+        finish(token);
+        return;
+    }
+
+    auto* watcher = new QFutureWatcher<QString>(qApp);
+    QObject::connect(watcher, &QFutureWatcher<QString>::finished, qApp, [watcher, finish] {
+        const QFuture<QString> f = watcher->future();
+        const QString token = (f.isValid() && f.resultCount() > 0) ? f.result() : QString();
+        watcher->deleteLater();
+        finish(token);
+    });
+    watcher->setFuture(future);
+    QTimer::singleShot(clampedTimeoutMs, qApp, [finish] {
+        finish(QString());
+    });
+#else
+    auto conn = std::make_shared<QMetaObject::Connection>();
+    *conn = QObject::connect(
+        KWaylandExtras::self(),
+        &KWaylandExtras::xdgActivationTokenArrived,
+        qApp,
+        [serial, conn, finish](int arrivedSerial, const QString& token) {
+            if(static_cast<std::uint32_t>(arrivedSerial) != serial) {
+                return;
+            }
+            QObject::disconnect(*conn);
+            finish(token);
+        });
+    KWaylandExtras::requestXdgActivationToken(window, serial, appId);
+    QTimer::singleShot(clampedTimeoutMs, qApp, [conn, finish] {
+        QObject::disconnect(*conn);
+        finish(QString());
+    });
+#endif
+#else
+    Q_UNUSED(window);
+    Q_UNUSED(appId);
+    Q_UNUSED(explicitSerial);
+    Q_UNUSED(timeoutMs);
+    callback(QString());
+#endif
 }
 
 } // namespace NoctaliaDesktop

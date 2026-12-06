@@ -225,6 +225,173 @@ void testNativeXattrRoundTrip() {
     CHECK(FileTagUtils::writeNativeTags(filePath, {}, &err));
 }
 
+void testFileManagerLaunchHelper() {
+    CHECK(FileManagerLaunchHelper::normalizeDesktopAppId(QStringLiteral("org.kde.dolphin.desktop"))
+          == QLatin1String("org.kde.dolphin"));
+    CHECK(FileManagerLaunchHelper::normalizeDesktopAppId(QStringLiteral("org.gnome.Nautilus.DESKTOP"))
+          == QLatin1String("org.gnome.Nautilus"));
+    CHECK(FileManagerLaunchHelper::normalizeDesktopAppId(QStringLiteral("pcmanfm-qt"))
+          == QLatin1String("pcmanfm-qt"));
+
+    CHECK(FileManagerLaunchHelper::inferAppIdForProgram(QStringLiteral("/usr/bin/dolphin --split"))
+          == QLatin1String("org.kde.dolphin"));
+    CHECK(FileManagerLaunchHelper::inferAppIdForProgram(QStringLiteral("env QT_SCALE_FACTOR=1 nautilus"))
+          == QLatin1String("org.gnome.Nautilus"));
+    CHECK(FileManagerLaunchHelper::inferAppIdForProgram(QStringLiteral("flatpak run --file-forwarding org.kde.dolphin"))
+          == QLatin1String("org.kde.dolphin"));
+    CHECK(FileManagerLaunchHelper::inferAppIdForProgram(QStringLiteral("my-custom-fm"))
+          .isEmpty());
+    CHECK(FileManagerLaunchHelper::inferAppIdForProgram(QStringLiteral("sh -c 'dolphin \"$@\"'"))
+          .isEmpty());
+
+    CHECK(FileManagerLaunchHelper::newWindowFlagFor(QStringLiteral("org.kde.dolphin.desktop"), QStringLiteral("dolphin"))
+          == QLatin1String("--new-window"));
+    CHECK(FileManagerLaunchHelper::newWindowFlagFor(QString(), QStringLiteral("/usr/bin/pcmanfm-qt"))
+          == QLatin1String("--new-window"));
+    CHECK(FileManagerLaunchHelper::newWindowFlagFor(QStringLiteral("org.gnome.Nautilus.desktop"), QStringLiteral("nautilus"))
+          == QLatin1String("--new-window"));
+    CHECK(FileManagerLaunchHelper::newWindowFlagFor(QStringLiteral("thunar.desktop"), QStringLiteral("thunar"))
+          .isEmpty());
+
+    CHECK(FileManagerLaunchHelper::execLineHasTargetFieldCode(QStringLiteral("dolphin %u")));
+    CHECK(FileManagerLaunchHelper::execLineHasTargetFieldCode(QStringLiteral("myfm --dir=%F")));
+    CHECK(!FileManagerLaunchHelper::execLineHasTargetFieldCode(QStringLiteral("dolphin --new-window")));
+    CHECK(!FileManagerLaunchHelper::execLineHasTargetFieldCode(QStringLiteral("dolphin %%u")));
+
+    const QStringList singleUri = {QStringLiteral("file:///home/akira/Desktop/Work%20Docs")};
+
+    // Dolphin Exec=dolphin %u with preferNewWindow=true -> inserts --new-window
+    const ResolvedLaunchCommand dolphinNew = FileManagerLaunchHelper::buildCommandFromExecLine(
+        QStringLiteral("dolphin %u"),
+        singleUri,
+        QStringLiteral("org.kde.dolphin.desktop"),
+        true);
+    CHECK(dolphinNew.isValid());
+    CHECK(dolphinNew.program == QLatin1String("dolphin"));
+    CHECK(dolphinNew.insertedNewWindowFlag);
+    CHECK(dolphinNew.hasNewWindowFlag);
+    CHECK(dolphinNew.arguments == QStringList({QStringLiteral("--new-window"), singleUri.constFirst()}));
+
+    // Dolphin with preferNewWindow=false -> preserves tab-reuse behavior
+    const ResolvedLaunchCommand dolphinTab = FileManagerLaunchHelper::buildCommandFromExecLine(
+        QStringLiteral("dolphin %u"),
+        singleUri,
+        QStringLiteral("org.kde.dolphin.desktop"),
+        false);
+    CHECK(!dolphinTab.insertedNewWindowFlag);
+    CHECK(!dolphinTab.hasNewWindowFlag);
+    CHECK(dolphinTab.arguments == singleUri);
+
+    // Avoid duplicating existing --new-window or short-flag aliases (-n for pcmanfm-qt, -w for nautilus)
+    const ResolvedLaunchCommand dolphinDup = FileManagerLaunchHelper::buildCustomCommand(
+        QStringLiteral("dolphin --new-window --split"),
+        singleUri,
+        true);
+    CHECK(!dolphinDup.insertedNewWindowFlag);
+    CHECK(dolphinDup.hasNewWindowFlag);
+    CHECK(dolphinDup.arguments == QStringList({QStringLiteral("--new-window"), QStringLiteral("--split"), singleUri.constFirst()}));
+
+    const ResolvedLaunchCommand pcmanShort = FileManagerLaunchHelper::buildCustomCommand(
+        QStringLiteral("pcmanfm-qt -n"),
+        singleUri,
+        true);
+    CHECK(!pcmanShort.insertedNewWindowFlag);
+    CHECK(pcmanShort.hasNewWindowFlag);
+    CHECK(pcmanShort.arguments == QStringList({QStringLiteral("-n"), singleUri.constFirst()}));
+
+    const ResolvedLaunchCommand nautilusShort = FileManagerLaunchHelper::buildCustomCommand(
+        QStringLiteral("nautilus -w"),
+        singleUri,
+        true);
+    CHECK(!nautilusShort.insertedNewWindowFlag);
+    CHECK(nautilusShort.hasNewWindowFlag);
+
+    // env and flatpak wrappers inject --new-window after the actual binary / app ref
+    const ResolvedLaunchCommand envDolphin = FileManagerLaunchHelper::buildCommandFromExecLine(
+        QStringLiteral("env KDE_FULL_SESSION=true /usr/bin/dolphin %U"),
+        singleUri,
+        QStringLiteral("org.kde.dolphin.desktop"),
+        true);
+    CHECK(envDolphin.program == QLatin1String("env"));
+    CHECK(envDolphin.insertedNewWindowFlag);
+    CHECK(envDolphin.arguments == QStringList({
+        QStringLiteral("KDE_FULL_SESSION=true"),
+        QStringLiteral("/usr/bin/dolphin"),
+        QStringLiteral("--new-window"),
+        singleUri.constFirst(),
+    }));
+
+    const ResolvedLaunchCommand flatpakDolphin = FileManagerLaunchHelper::buildCommandFromExecLine(
+        QStringLiteral("/usr/bin/flatpak run --branch=stable --file-forwarding org.kde.dolphin @@u %u @@"),
+        singleUri,
+        QStringLiteral("org.kde.dolphin.desktop"),
+        true);
+    CHECK(flatpakDolphin.program == QLatin1String("/usr/bin/flatpak"));
+    CHECK(flatpakDolphin.insertedNewWindowFlag);
+    CHECK(flatpakDolphin.arguments == QStringList({
+        QStringLiteral("run"),
+        QStringLiteral("--branch=stable"),
+        QStringLiteral("--file-forwarding"),
+        QStringLiteral("org.kde.dolphin"),
+        QStringLiteral("--new-window"),
+        QStringLiteral("@@u"),
+        singleUri.constFirst(),
+        QStringLiteral("@@"),
+    }));
+
+    // Shell wrappers are left untouched (never inject flags into sh -c)
+    const ResolvedLaunchCommand shWrap = FileManagerLaunchHelper::buildCustomCommand(
+        QStringLiteral("sh -c 'dolphin \"$1\"' _"),
+        singleUri,
+        true);
+    CHECK(!shWrap.insertedNewWindowFlag);
+    CHECK(!shWrap.hasNewWindowFlag);
+    CHECK(shWrap.arguments.last() == singleUri.constFirst());
+
+    // %f converts local file:// URI to local path and keeps non-local URIs intact
+    const ResolvedLaunchCommand localPathCmd = FileManagerLaunchHelper::buildCommandFromExecLine(
+        QStringLiteral("pcmanfm-qt %f"),
+        {QStringLiteral("file:///tmp/my%20folder"), QStringLiteral("smb://nas/share")},
+        QStringLiteral("pcmanfm-qt.desktop"),
+        true);
+    CHECK(localPathCmd.arguments == QStringList({
+        QStringLiteral("--new-window"),
+        QStringLiteral("/tmp/my folder"),
+        QStringLiteral("smb://nas/share"),
+    }));
+
+    // Unknown file manager leaves hasNewWindowFlag=false so launcher can check actions / fallback
+    const ResolvedLaunchCommand unknownFm = FileManagerLaunchHelper::buildCommandFromExecLine(
+        QStringLiteral("thunar %F"),
+        {QStringLiteral("file:///tmp/dir")},
+        QStringLiteral("thunar.desktop"),
+        true);
+    CHECK(unknownFm.isValid());
+    CHECK(!unknownFm.insertedNewWindowFlag);
+    CHECK(!unknownFm.hasNewWindowFlag);
+    CHECK(unknownFm.arguments == QStringList({QStringLiteral("/tmp/dir")}));
+
+    // Flags appearing after "--" do not fool duplicate detection
+    const ResolvedLaunchCommand afterDashDash = FileManagerLaunchHelper::buildCustomCommand(
+        QStringLiteral("dolphin -- --new-window"),
+        singleUri,
+        true);
+    CHECK(afterDashDash.insertedNewWindowFlag);
+    CHECK(afterDashDash.arguments.first() == QLatin1String("--new-window"));
+
+    // Custom command with explicit %u expands in-place and respects literal %%
+    const ResolvedLaunchCommand customField = FileManagerLaunchHelper::buildCustomCommand(
+        QStringLiteral("dolphin --title 100%% %u"),
+        singleUri,
+        true);
+    CHECK(customField.arguments == QStringList({
+        QStringLiteral("--new-window"),
+        QStringLiteral("--title"),
+        QStringLiteral("100%"),
+        singleUri.constFirst(),
+    }));
+}
+
 } // namespace
 
 int main() {
@@ -233,6 +400,7 @@ int main() {
     testUniqueFolderName();
     testColorTagHelpers();
     testNativeXattrRoundTrip();
+    testFileManagerLaunchHelper();
 
     if(g_failures > 0) {
         std::cerr << g_failures << " test failure(s)\n";

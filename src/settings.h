@@ -152,6 +152,9 @@ public:
     bool springLoadedFolders() const { return springLoadedFolders_; }
     void setSpringLoadedFolders(bool enabled) { springLoadedFolders_ = enabled; }
 
+    bool springLoadedNewWindow() const { return springLoadedNewWindow_; }
+    void setSpringLoadedNewWindow(bool enabled) { springLoadedNewWindow_ = enabled; }
+
     int springLoadedDelayMs() const { return springLoadedDelayMs_; }
     void setSpringLoadedDelayMs(int delayMs);
 
@@ -358,6 +361,7 @@ private:
     bool returnKeyRenames_;
     bool clickLabelToRename_;
     bool springLoadedFolders_;
+    bool springLoadedNewWindow_;
     int springLoadedDelayMs_;
 
     // [Desktop]

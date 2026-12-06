@@ -126,8 +126,9 @@ void DesktopView::addOpenFolderActions(QMenu* menu) {
             QIcon::fromTheme(QStringLiteral("system-file-manager")),
             tr("Open in &File Manager"),
             menu);
-        connect(openFmAction, &QAction::triggered, this, [] {
-            static_cast<Application*>(qApp)->openDesktopInFileManager();
+        connect(openFmAction, &QAction::triggered, this, [this] {
+            QWindow* srcWin = window() ? window()->windowHandle() : nullptr;
+            static_cast<Application*>(qApp)->openDesktopInFileManager(srcWin);
         });
         menu->addAction(openFmAction);
 

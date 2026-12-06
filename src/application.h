@@ -32,6 +32,7 @@
 
 class QFileSystemWatcher;
 class QScreen;
+class QWindow;
 
 namespace NoctaliaDesktop {
 
@@ -129,7 +130,7 @@ public:
 
     void updateDesktopsFromSettings(bool allowShortcutRemoval = false);
     void openFolderInTerminal(const Fm::FilePath& path);
-    void openDesktopInFileManager();
+    void openDesktopInFileManager(QWindow* sourceWindow = nullptr);
 
 protected Q_SLOTS:
     void onAboutToQuit();
