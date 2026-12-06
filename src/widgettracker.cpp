@@ -151,13 +151,24 @@ QVector<QRect> WidgetTracker::manualExclusionRects(const QString& screenName) co
 QVector<QRect> WidgetTracker::inputHoleRects(
     const QString& outputName,
     bool isPrimaryOutput,
-    const QSize& outputLogicalSize) const {
+    const QSize& outputLogicalSize,
+    const QPoint& surfaceOriginInOutput,
+    const QSize& surfaceLogicalSize) const {
+    const QSize clipSize = surfaceLogicalSize.isEmpty() ? outputLogicalSize : surfaceLogicalSize;
     QVector<QRect> rects;
     if(enabled_) {
-        rects = WidgetLayoutParser::computeOutputRects(
+        const QVector<QRect> outputRects = WidgetLayoutParser::computeOutputRects(
             mergedDoc_, outputName, isPrimaryOutput, outputLogicalSize, 0);
+        rects = WidgetLayoutParser::mapOutputRectsToSurface(outputRects, surfaceOriginInOutput, clipSize);
     }
-    rects.append(manualExclusionRects(outputName));
+    const QRect bounds(0, 0, clipSize.width(), clipSize.height());
+    const QVector<QRect> manual = manualExclusionRects(outputName);
+    for(const QRect& r : manual) {
+        const QRect clipped = bounds.isEmpty() ? r : r.intersected(bounds);
+        if(!clipped.isEmpty()) {
+            rects.push_back(clipped);
+        }
+    }
     return rects;
 }
 
@@ -165,14 +176,18 @@ QVector<QRect> WidgetTracker::layoutExclusionRects(
     const QString& outputName,
     bool isPrimaryOutput,
     const QSize& outputLogicalSize,
-    int paddingPx) const {
+    int paddingPx,
+    const QPoint& surfaceOriginInOutput,
+    const QSize& surfaceLogicalSize) const {
+    const QSize clipSize = surfaceLogicalSize.isEmpty() ? outputLogicalSize : surfaceLogicalSize;
     QVector<QRect> rects;
     if(enabled_) {
-        rects = WidgetLayoutParser::computeOutputRects(
+        const QVector<QRect> outputRects = WidgetLayoutParser::computeOutputRects(
             mergedDoc_, outputName, isPrimaryOutput, outputLogicalSize, paddingPx);
+        rects = WidgetLayoutParser::mapOutputRectsToSurface(outputRects, surfaceOriginInOutput, clipSize);
     }
     const int pad = std::max(0, paddingPx);
-    const QRect bounds(0, 0, outputLogicalSize.width(), outputLogicalSize.height());
+    const QRect bounds(0, 0, clipSize.width(), clipSize.height());
     const QVector<QRect> manual = manualExclusionRects(outputName);
     for(const QRect& r : manual) {
         const QRect expanded = r.adjusted(-pad, -pad, pad, pad);

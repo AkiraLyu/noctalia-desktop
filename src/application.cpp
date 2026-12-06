@@ -84,6 +84,20 @@ QString detectFallbackTerminal() {
     return QString();
 }
 
+bool isInsideTransparentCanvas(const QWidget* widget) {
+    if(!widget) {
+        return false;
+    }
+    if(widget->property(DesktopSurface::kTransparentCanvasProperty).toBool()) {
+        return true;
+    }
+    // Independent top-level windows (QMenu, QDialog, QToolTip) return themselves from window(),
+    // so only child widgets sharing the desktop layer's wl_surface match here.
+    const QWidget* topWin = widget->window();
+    return topWin && topWin != widget
+           && topWin->property(DesktopSurface::kTransparentCanvasProperty).toBool();
+}
+
 } // namespace
 
 int ProxyStyle::styleHint(
@@ -102,10 +116,11 @@ int ProxyStyle::styleHint(
 }
 
 void ProxyStyle::polish(QWidget* widget) {
-    if(widget && widget->property(DesktopSurface::kTransparentCanvasProperty).toBool()) {
+    if(isInsideTransparentCanvas(widget)) {
         // Prevent blur-behind Qt styles (Darkly, Lightly, Kvantum) from attaching BlurHelper
-        // or tinting the full-screen transparent desktop canvas, while keeping native styling
-        // on context menus and dialogs.
+        // to the desktop window — including when polishing internal scroll-area child widgets
+        // (e.g. qt_scrollarea_hcontainer/vcontainer) whose style calls registerWidget(w->window()).
+        // Independent top-level popups (QMenu, QDialog, QToolTip) keep native styling.
         QCommonStyle::polish(widget);
         return;
     }
@@ -113,7 +128,7 @@ void ProxyStyle::polish(QWidget* widget) {
 }
 
 void ProxyStyle::unpolish(QWidget* widget) {
-    if(widget && widget->property(DesktopSurface::kTransparentCanvasProperty).toBool()) {
+    if(isInsideTransparentCanvas(widget)) {
         QCommonStyle::unpolish(widget);
         return;
     }

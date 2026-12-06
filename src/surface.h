@@ -48,10 +48,15 @@ public:
     // Returns true when built with Wayland client + QtGuiPrivate support for wl_surface input regions.
     static bool supportsInputRegionPassthrough();
 
-    // Subtracts output/surface-local holeRects from wl_surface's input region so pointer events
+    // Subtracts surface-local holeRects from wl_surface's input region so pointer events
     // pass straight through to underlying interactive surfaces (e.g. Noctalia desktop widgets)
     // without clipping rendering. An empty holeRects list restores full-surface input.
-    static bool setInputHoleRects(QWidget* widget, const QVector<QRect>& holeRects);
+    // Pass commitSurface = false during configure/resize before Qt attaches the next buffer
+    // so the input region latches atomically with Qt's frame commit.
+    static bool setInputHoleRects(
+        QWidget* widget,
+        const QVector<QRect>& holeRects,
+        bool commitSurface = true);
 
     // Initializes wlr-layer-shell properties on a top-level desktop window under Wayland.
     static void configureWaylandLayer(QWidget* widget, const SurfaceConfig& config);

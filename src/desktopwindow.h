@@ -83,7 +83,7 @@ public:
 
     // Extension seam for runtime reserved areas (e.g. Noctalia desktop widgets).
     void setExclusionRects(const QVector<QRect>& rects);
-    void refreshNoctaliaWidgets();
+    void refreshNoctaliaWidgets(bool allowInputCommit = true);
     void refreshScreenOwnership();
     void refreshTagsForFiles(const QStringList& fileNames);
     void removeCustomPositionsForFiles(const QStringList& fileNames);
@@ -223,7 +223,8 @@ private:
     QModelIndex navigateWithKey(int key, Qt::KeyboardModifiers modifiers, const QModelIndex& start = QModelIndex());
     QModelIndex indexForPos(bool* isTrash, const QPoint& pos, const LayoutConfig& layoutCfg) const;
 
-    void syncInputRegion(bool force = false);
+    void syncInputRegion(bool force = false, bool allowCommit = true);
+    void scheduleInputRegionSync(bool force = false);
     void enforceTransparency();
 
     DesktopStackProxyModel* proxyModel_;
@@ -248,6 +249,10 @@ private:
     QVector<QRect> lastAppliedInputHoles_;
     QSize lastAppliedInputSize_;
     bool hasAppliedInputRegion_;
+    bool hasPaintedFrame_;
+    bool inputRegionCommitPending_;
+    bool inputRegionSyncScheduled_;
+    bool pendingForceInputRegion_;
 
     std::unordered_map<std::string, QPoint> customItemPos_;
     std::unordered_map<std::string, QPoint> customPosStorage_;

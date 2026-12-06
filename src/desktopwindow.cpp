@@ -178,6 +178,10 @@ DesktopWindow::DesktopWindow(int screenIndex, const QString& screenName)
       lastAppliedInputHoles_(),
       lastAppliedInputSize_(),
       hasAppliedInputRegion_(false),
+      hasPaintedFrame_(false),
+      inputRegionCommitPending_(false),
+      inputRegionSyncScheduled_(false),
+      pendingForceInputRegion_(false),
       customItemPos_(),
       customPosStorage_(),
       itemZOrder_(),
@@ -567,7 +571,7 @@ void DesktopWindow::setExclusionRects(const QVector<QRect>& rects) {
     queueRelayout();
 }
 
-void DesktopWindow::refreshNoctaliaWidgets() {
+void DesktopWindow::refreshNoctaliaWidgets(bool allowInputCommit) {
     auto* app = static_cast<Application*>(qApp);
     if(!app) {
         return;
@@ -576,18 +580,32 @@ void DesktopWindow::refreshNoctaliaWidgets() {
     const WidgetTracker& tracker = app->widgetTracker();
     QScreen* scr = getDesktopScreen();
     const bool isPrimary = (!scr || scr == qApp->primaryScreen());
-    const QSize logicalSize = !size().isEmpty()
+    const QSize surfaceSize = !size().isEmpty()
                                   ? size()
                                   : (scr ? scr->geometry().size() : QSize());
+    // Noctalia places desktop widgets with exclusive_zone = -1 (full logical output space).
+    // Project against QScreen's logical output size rather than our usable-area surface size
+    // so enabling a bar/dock exclusive zone does not shift or rescale widget hole coordinates.
+    const QSize outputLogicalSize = (scr && !scr->geometry().size().isEmpty() && app->underWayland())
+                                        ? scr->geometry().size()
+                                        : surfaceSize;
+    const QPoint surfaceOrigin = (scr && settings.respectExclusiveZones())
+                                     ? (scr->availableGeometry().topLeft() - scr->geometry().topLeft())
+                                     : QPoint(0, 0);
 
     QVector<QRect> nextExclusions;
     if(settings.avoidNoctaliaWidgets()) {
         nextExclusions = tracker.layoutExclusionRects(
-            screenName_, isPrimary, logicalSize, settings.widgetAvoidancePadding());
+            screenName_,
+            isPrimary,
+            outputLogicalSize,
+            settings.widgetAvoidancePadding(),
+            surfaceOrigin,
+            surfaceSize);
     }
     else {
         const int pad = std::max(0, settings.widgetAvoidancePadding());
-        const QRect bounds(QPoint(0, 0), logicalSize);
+        const QRect bounds(QPoint(0, 0), surfaceSize);
         const QVector<QRect> manual = tracker.manualExclusionRects(screenName_);
         for(const QRect& r : manual) {
             const QRect expanded = r.adjusted(-pad, -pad, pad, pad);
@@ -600,12 +618,13 @@ void DesktopWindow::refreshNoctaliaWidgets() {
     setExclusionRects(nextExclusions);
 
     if(settings.passthroughWidgetInput()) {
-        inputHoleRects_ = tracker.inputHoleRects(screenName_, isPrimary, logicalSize);
+        inputHoleRects_ = tracker.inputHoleRects(
+            screenName_, isPrimary, outputLogicalSize, surfaceOrigin, surfaceSize);
     }
     else {
         inputHoleRects_.clear();
     }
-    syncInputRegion(false);
+    syncInputRegion(false, allowInputCommit);
 }
 
 void DesktopWindow::refreshScreenOwnership() {
@@ -674,7 +693,23 @@ void DesktopWindow::removeCustomPositionsForFiles(const QStringList& fileNames) 
     }
 }
 
-void DesktopWindow::syncInputRegion(bool force) {
+void DesktopWindow::scheduleInputRegionSync(bool force) {
+    if(force) {
+        pendingForceInputRegion_ = true;
+    }
+    if(inputRegionSyncScheduled_) {
+        return;
+    }
+    inputRegionSyncScheduled_ = true;
+    QTimer::singleShot(0, this, [this] {
+        inputRegionSyncScheduled_ = false;
+        const bool doForce = pendingForceInputRegion_;
+        pendingForceInputRegion_ = false;
+        syncInputRegion(doForce, true);
+    });
+}
+
+void DesktopWindow::syncInputRegion(bool force, bool allowCommit) {
     auto* app = static_cast<Application*>(qApp);
     if(!app || !app->underWayland() || !DesktopSurface::supportsInputRegionPassthrough()) {
         return;
@@ -682,26 +717,53 @@ void DesktopWindow::syncInputRegion(bool force) {
     if(!isVisible() || size().isEmpty()) {
         return;
     }
+    QWindow* win = windowHandle();
+    if(!win || (!hasPaintedFrame_ && !win->isExposed())) {
+        // Avoid touching or committing wl_surface before get_layer_surface / initial configure;
+        // the first paintEvent() stages the region atomically alongside Qt's initial buffer commit.
+        return;
+    }
+
+    const bool shouldCommit = allowCommit && hasPaintedFrame_;
+
     if(inputHoleRects_.isEmpty()) {
         if(!hasAppliedInputRegion_) {
+            if(shouldCommit && inputRegionCommitPending_) {
+                if(DesktopSurface::setInputHoleRects(this, {}, true)) {
+                    inputRegionCommitPending_ = false;
+                }
+            }
             return;
         }
-        if(DesktopSurface::setInputHoleRects(this, {})) {
+        if(DesktopSurface::setInputHoleRects(this, {}, shouldCommit)) {
             lastAppliedInputHoles_.clear();
             lastAppliedInputSize_ = QSize();
             hasAppliedInputRegion_ = false;
+            inputRegionCommitPending_ = !shouldCommit;
+            if(inputRegionCommitPending_) {
+                scheduleInputRegionSync(false);
+            }
         }
         return;
     }
     if(!force && hasAppliedInputRegion_
        && lastAppliedInputHoles_ == inputHoleRects_
        && lastAppliedInputSize_ == size()) {
+        if(shouldCommit && inputRegionCommitPending_) {
+            if(DesktopSurface::setInputHoleRects(this, inputHoleRects_, true)) {
+                inputRegionCommitPending_ = false;
+            }
+        }
         return;
     }
-    if(DesktopSurface::setInputHoleRects(this, inputHoleRects_)) {
+    if(DesktopSurface::setInputHoleRects(this, inputHoleRects_, shouldCommit)) {
         lastAppliedInputHoles_ = inputHoleRects_;
         lastAppliedInputSize_ = size();
         hasAppliedInputRegion_ = true;
+        inputRegionCommitPending_ = !shouldCommit;
+        if(inputRegionCommitPending_) {
+            scheduleInputRegionSync(false);
+        }
     }
 }
 
@@ -1129,10 +1191,11 @@ void DesktopWindow::trustOurDesktopShortcut(const std::shared_ptr<const Fm::File
 
 void DesktopWindow::resizeEvent(QResizeEvent* event) {
     QWidget::resizeEvent(event);
-    refreshNoctaliaWidgets();
-    if(!inputHoleRects_.isEmpty() || hasAppliedInputRegion_) {
-        QTimer::singleShot(0, this, [this] { syncInputRegion(true); });
-    }
+    // Belt-and-suspenders guard against QStyle blur helpers that listen for QEvent::Resize.
+    DesktopSurface::disableBlurBehind(this);
+    // Stage the updated input region without a buffer-less wl_surface.commit();
+    // Qt's subsequent paint flush attaches the resized wl_buffer and commits atomically.
+    refreshNoctaliaWidgets(false);
     queueRelayout(100);
 }
 
@@ -4915,10 +4978,23 @@ void DesktopWindow::closeEvent(QCloseEvent* event) {
 
 void DesktopWindow::hideEvent(QHideEvent* event) {
     cancelSpringLoad();
+    hasPaintedFrame_ = false;
+    hasAppliedInputRegion_ = false;
+    inputRegionCommitPending_ = false;
     DesktopView::hideEvent(event);
 }
 
 void DesktopWindow::paintEvent(QPaintEvent* event) {
+    if(!hasPaintedFrame_) {
+        hasPaintedFrame_ = true;
+        if((!inputHoleRects_.isEmpty() && !hasAppliedInputRegion_)
+           || (inputHoleRects_.isEmpty() && hasAppliedInputRegion_)) {
+            syncInputRegion(false, false);
+        }
+    }
+    // Qt's backingstore flush commits this frame right after paintEvent returns.
+    inputRegionCommitPending_ = false;
+
     // Clear the backing store with full alpha transparency so the underlying
     // Noctalia wallpaper surface passes straight through without leaving drag trails.
     QPainter painter(this);
@@ -4929,11 +5005,7 @@ void DesktopWindow::paintEvent(QPaintEvent* event) {
 void DesktopWindow::showEvent(QShowEvent* event) {
     DesktopView::showEvent(event);
     DesktopSurface::disableBlurBehind(this);
-    refreshNoctaliaWidgets();
-    if(!inputHoleRects_.isEmpty() || hasAppliedInputRegion_) {
-        // Re-apply once QtWayland completes initial layer-surface configure.
-        QTimer::singleShot(0, this, [this] { syncInputRegion(true); });
-    }
+    refreshNoctaliaWidgets(false);
 }
 
 QScreen* DesktopWindow::getDesktopScreen() const {

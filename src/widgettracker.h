@@ -67,6 +67,13 @@ public:
         const QSize& outputLogicalSize,
         int paddingPx = 0);
 
+    // Projects output-space rectangles (Noctalia desktop widgets use exclusive_zone = -1)
+    // into a layer surface's local coordinates when bars/docks shrink the usable area.
+    static QVector<QRect> mapOutputRectsToSurface(
+        const QVector<QRect>& outputRects,
+        const QPoint& surfaceOriginInOutput,
+        const QSize& surfaceSize);
+
     // Parses DBus runtime exclusion spec: "x,y,w,h;x2,y2,w2,h2".
     static QVector<QRect> parseExclusionRectsSpec(const QString& spec);
 };
@@ -86,18 +93,22 @@ public:
     void setManualExclusionRects(const QString& screenName, const QVector<QRect>& rects);
     QVector<QRect> manualExclusionRects(const QString& screenName) const;
 
-    // Exact widget regions for Wayland wl_surface::set_input_region subtraction.
+    // Exact widget regions (surface-local) for Wayland wl_surface::set_input_region subtraction.
     QVector<QRect> inputHoleRects(
         const QString& outputName,
         bool isPrimaryOutput,
-        const QSize& outputLogicalSize) const;
+        const QSize& outputLogicalSize,
+        const QPoint& surfaceOriginInOutput = QPoint(),
+        const QSize& surfaceLogicalSize = QSize()) const;
 
-    // Padded regions for IconLayoutEngine placement avoidance.
+    // Padded regions (surface-local) for IconLayoutEngine placement avoidance.
     QVector<QRect> layoutExclusionRects(
         const QString& outputName,
         bool isPrimaryOutput,
         const QSize& outputLogicalSize,
-        int paddingPx) const;
+        int paddingPx,
+        const QPoint& surfaceOriginInOutput = QPoint(),
+        const QSize& surfaceLogicalSize = QSize()) const;
 
     static QString noctaliaUserConfigPath();
     static QString noctaliaStateSettingsPath();

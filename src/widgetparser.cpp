@@ -543,6 +543,27 @@ QVector<QRect> WidgetLayoutParser::computeOutputRects(
     return rects;
 }
 
+QVector<QRect> WidgetLayoutParser::mapOutputRectsToSurface(
+    const QVector<QRect>& outputRects,
+    const QPoint& surfaceOriginInOutput,
+    const QSize& surfaceSize) {
+    QVector<QRect> mapped;
+    mapped.reserve(outputRects.size());
+    const bool hasBounds = surfaceSize.width() > 0 && surfaceSize.height() > 0;
+    const QRect surfaceBounds(0, 0, surfaceSize.width(), surfaceSize.height());
+    for(const QRect& r : outputRects) {
+        if(r.isEmpty()) {
+            continue;
+        }
+        const QRect shifted = r.translated(-surfaceOriginInOutput);
+        const QRect clipped = hasBounds ? shifted.intersected(surfaceBounds) : shifted;
+        if(!clipped.isEmpty()) {
+            mapped.push_back(clipped);
+        }
+    }
+    return mapped;
+}
+
 QVector<QRect> WidgetLayoutParser::parseExclusionRectsSpec(const QString& spec) {
     QVector<QRect> rects;
     const QString trimmed = spec.trimmed();

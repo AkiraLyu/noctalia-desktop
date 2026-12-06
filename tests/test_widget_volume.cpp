@@ -211,6 +211,30 @@ enabled = true
     CHECK(rects[2] == QRect(0, 0, 100, 50));
 }
 
+void testMapOutputRectsToSurface() {
+    // Bottom dock reserves 52 px on a 1536x864 logical output -> surface is 1536x812 at (0, 0).
+    // Noctalia widgets use exclusive_zone = -1 (1536x864 coords) and must keep exact y=377,
+    // without rescaling or shifting up to y=351; overhanging widgets clip at y=812.
+    const QVector<QRect> outputRects = {
+        QRect(658, 377, 220, 110),
+        QRect(100, 790, 200, 60),
+        QRect(40, 820, 100, 40),
+    };
+    const QVector<QRect> bottomDock = WidgetLayoutParser::mapOutputRectsToSurface(
+        outputRects, QPoint(0, 0), QSize(1536, 812));
+    CHECK(bottomDock.size() == 2);
+    CHECK(bottomDock[0] == QRect(658, 377, 220, 110));
+    CHECK(bottomDock[1] == QRect(100, 790, 200, 22));
+
+    // Top bar reserves 32 px -> surface starts at (0, 32) with size 1536x832.
+    const QVector<QRect> topBar = WidgetLayoutParser::mapOutputRectsToSurface(
+        {QRect(658, 377, 220, 110), QRect(10, 0, 100, 30)},
+        QPoint(0, 32),
+        QSize(1536, 832));
+    CHECK(topBar.size() == 1);
+    CHECK(topBar[0] == QRect(658, 345, 220, 110));
+}
+
 void testParseExclusionRectsSpec() {
     CHECK(WidgetLayoutParser::parseExclusionRectsSpec(QString()).isEmpty());
     CHECK(WidgetLayoutParser::parseExclusionRectsSpec(QStringLiteral("   ")).isEmpty());
@@ -346,6 +370,7 @@ int main() {
     testParseTomlAndNestedSettings();
     testMergeDocumentsAndEmptyOrder();
     testPlacementRemapRotationAndClamp();
+    testMapOutputRectsToSurface();
     testParseExclusionRectsSpec();
     testVolumeClassifier();
 

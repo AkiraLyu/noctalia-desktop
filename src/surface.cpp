@@ -46,6 +46,15 @@ LayerShellQt::Window::KeyboardInteractivity toKeyboardInteractivity(KeyboardFocu
                : LayerShellQt::Window::KeyboardInteractivityOnDemand;
 }
 
+void unpolishIfUntagged(QWidget* widget) {
+    if(!widget || widget->property(DesktopSurface::kTransparentCanvasProperty).toBool()) {
+        return;
+    }
+    if(QStyle* st = widget->style()) {
+        st->unpolish(widget);
+    }
+}
+
 void markAsTransparentCanvas(QWidget* widget) {
     if(!widget) {
         return;
@@ -53,9 +62,7 @@ void markAsTransparentCanvas(QWidget* widget) {
     if(!widget->property(DesktopSurface::kTransparentCanvasProperty).toBool()) {
         // Detach any blur/animation helpers a QStyle (e.g. Darkly, Lightly, Kvantum) may have
         // already attached before this widget was tagged as a pass-through desktop canvas.
-        if(QStyle* st = widget->style()) {
-            st->unpolish(widget);
-        }
+        unpolishIfUntagged(widget);
         widget->setProperty(DesktopSurface::kTransparentCanvasProperty, true);
     }
 }
@@ -89,6 +96,17 @@ bool DesktopSurface::isWaylandSession() {
 
 void DesktopSurface::prepareTransparentWidget(QWidget* root, QAbstractScrollArea* itemView) {
     if(root) {
+        if(!root->property(DesktopSurface::kTransparentCanvasProperty).toBool()) {
+            // Unpolish any already-created non-window descendants (e.g. qt_scrollarea_hcontainer,
+            // vcontainer, QScrollBar) BEFORE tagging root so ProxyStyle::unpolish forwards to the
+            // base QStyle and detaches any helper already registered on root.
+            const auto children = root->findChildren<QWidget*>();
+            for(QWidget* child : children) {
+                if(child && !child->isWindow()) {
+                    unpolishIfUntagged(child);
+                }
+            }
+        }
         markAsTransparentCanvas(root);
         root->setAttribute(Qt::WA_TranslucentBackground, true);
         root->setAttribute(Qt::WA_NoSystemBackground, true);
@@ -132,7 +150,10 @@ bool DesktopSurface::supportsInputRegionPassthrough() {
 #endif
 }
 
-bool DesktopSurface::setInputHoleRects(QWidget* widget, const QVector<QRect>& holeRects) {
+bool DesktopSurface::setInputHoleRects(
+    QWidget* widget,
+    const QVector<QRect>& holeRects,
+    bool commitSurface) {
 #ifdef NOCTALIA_DESKTOP_HAS_WAYLAND_INPUT_REGION
     if(!widget || !isWaylandSession()) {
         return false;
@@ -167,7 +188,9 @@ bool DesktopSurface::setInputHoleRects(QWidget* widget, const QVector<QRect>& ho
     if(clippedHoles.isEmpty()) {
         // nullptr restores the default full-surface input region per Wayland core spec.
         wl_surface_set_input_region(surface, nullptr);
-        wl_surface_commit(surface);
+        if(commitSurface) {
+            wl_surface_commit(surface);
+        }
         return true;
     }
 
@@ -181,11 +204,14 @@ bool DesktopSurface::setInputHoleRects(QWidget* widget, const QVector<QRect>& ho
     }
     wl_surface_set_input_region(surface, region);
     wl_region_destroy(region);
-    wl_surface_commit(surface);
+    if(commitSurface) {
+        wl_surface_commit(surface);
+    }
     return true;
 #else
     Q_UNUSED(widget);
     Q_UNUSED(holeRects);
+    Q_UNUSED(commitSurface);
     return false;
 #endif
 }
