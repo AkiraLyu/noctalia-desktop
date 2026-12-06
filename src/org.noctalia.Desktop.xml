@@ -1,0 +1,24 @@
+<!DOCTYPE node PUBLIC "-//freedesktop//DTD D-BUS Object Introspection 1.0//EN" "http://www.freedesktop.org/standards/dbus/1.0/introspect.dtd">
+<node>
+  <interface name="org.noctalia.Desktop">
+    <method name="desktopManager">
+      <arg name="enabled" type="b" direction="in"/>
+    </method>
+    <method name="setDesktopItemsVisible">
+      <arg name="screenName" type="s" direction="in"/>
+      <arg name="visible" type="b" direction="in"/>
+    </method>
+    <method name="toggleDesktopItems">
+      <arg name="screenName" type="s" direction="in"/>
+    </method>
+    <method name="cleanUp">
+      <arg name="screenName" type="s" direction="in"/>
+    </method>
+    <method name="reload"/>
+    <method name="openPreferences">
+      <arg name="page" type="s" direction="in"/>
+    </method>
+    <method name="quit"/>
+    <property name="desktopManagerEnabled" type="b" access="read"/>
+  </interface>
+</node>

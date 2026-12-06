@@ -1,0 +1,556 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<ui version="4.0">
+ <class>DesktopPreferencesDialog</class>
+ <widget class="QDialog" name="DesktopPreferencesDialog">
+  <property name="geometry">
+   <rect>
+    <x>0</x>
+    <y>0</y>
+    <width>540</width>
+    <height>480</height>
+   </rect>
+  </property>
+  <property name="windowTitle">
+   <string>Noctalia Desktop Preferences</string>
+  </property>
+  <layout class="QVBoxLayout" name="rootLayout">
+   <item>
+    <widget class="QTabWidget" name="tabWidget">
+     <property name="currentIndex">
+      <number>0</number>
+     </property>
+     <widget class="QWidget" name="generalPage">
+      <attribute name="title">
+       <string>General</string>
+      </attribute>
+      <layout class="QVBoxLayout" name="generalLayout">
+       <item>
+        <widget class="QGroupBox" name="iconsGroup">
+         <property name="title">
+          <string>Icons</string>
+         </property>
+         <layout class="QFormLayout" name="iconsForm">
+          <item row="0" column="0">
+           <widget class="QLabel" name="iconSizeLabel">
+            <property name="text">
+             <string>Icon size:</string>
+            </property>
+           </widget>
+          </item>
+          <item row="0" column="1">
+           <widget class="QComboBox" name="iconSize"/>
+          </item>
+         </layout>
+        </widget>
+       </item>
+       <item>
+        <widget class="QGroupBox" name="labelGroup">
+         <property name="title">
+          <string>Label Text</string>
+         </property>
+         <layout class="QFormLayout" name="labelForm">
+          <item row="0" column="0">
+           <widget class="QLabel" name="fontLabel">
+            <property name="text">
+             <string>Font:</string>
+            </property>
+           </widget>
+          </item>
+          <item row="0" column="1">
+           <widget class="Fm::FontButton" name="font">
+            <property name="sizePolicy">
+             <sizepolicy hsizetype="Expanding" vsizetype="Fixed">
+              <horstretch>0</horstretch>
+              <verstretch>0</verstretch>
+             </sizepolicy>
+            </property>
+           </widget>
+          </item>
+          <item row="1" column="0">
+           <widget class="QLabel" name="textColorLabel">
+            <property name="text">
+             <string>Text color:</string>
+            </property>
+           </widget>
+          </item>
+          <item row="1" column="1">
+           <widget class="Fm::ColorButton" name="textColor"/>
+          </item>
+          <item row="2" column="0">
+           <widget class="QLabel" name="shadowColorLabel">
+            <property name="text">
+             <string>Shadow color:</string>
+            </property>
+           </widget>
+          </item>
+          <item row="2" column="1">
+           <widget class="Fm::ColorButton" name="shadowColor"/>
+          </item>
+         </layout>
+        </widget>
+       </item>
+       <item>
+        <widget class="QGroupBox" name="interactionGroup">
+         <property name="title">
+          <string>Interaction</string>
+         </property>
+         <layout class="QVBoxLayout" name="interactionLayout">
+          <item>
+           <widget class="QCheckBox" name="showThumbnails">
+            <property name="text">
+             <string>Show file thumbnails</string>
+            </property>
+           </widget>
+          </item>
+          <item>
+           <widget class="QCheckBox" name="singleClick">
+            <property name="text">
+             <string>Open items with single click</string>
+            </property>
+           </widget>
+          </item>
+          <item>
+           <widget class="QCheckBox" name="returnKeyRenames">
+            <property name="toolTip">
+             <string>macOS Finder behavior: press Return/Enter to rename the selected item, and Ctrl+O or double-click to open.</string>
+            </property>
+            <property name="text">
+             <string>Press Return to rename selected item (macOS style)</string>
+            </property>
+           </widget>
+          </item>
+         </layout>
+        </widget>
+       </item>
+       <item>
+        <widget class="QGroupBox" name="wallpaperPassthroughGroup">
+         <property name="title">
+          <string>Wallpaper</string>
+         </property>
+         <layout class="QHBoxLayout" name="wallpaperInfoLayout">
+          <item>
+           <widget class="QLabel" name="wallpaperInfoLabel">
+            <property name="text">
+             <string>Wallpaper is passed through transparently from Noctalia Shell.</string>
+            </property>
+            <property name="wordWrap">
+             <bool>true</bool>
+            </property>
+           </widget>
+          </item>
+          <item>
+           <widget class="QPushButton" name="openNoctaliaWallpaper">
+            <property name="text">
+             <string>Change Wallpaper...</string>
+            </property>
+           </widget>
+          </item>
+         </layout>
+        </widget>
+       </item>
+       <item>
+        <spacer name="generalSpacer">
+         <property name="orientation">
+          <enum>Qt::Vertical</enum>
+         </property>
+         <property name="sizeHint" stdset="0">
+          <size>
+           <width>20</width>
+           <height>10</height>
+          </size>
+         </property>
+        </spacer>
+       </item>
+      </layout>
+     </widget>
+     <widget class="QWidget" name="layoutPage">
+      <attribute name="title">
+       <string>Layout &amp;&amp; Wayland</string>
+      </attribute>
+      <layout class="QVBoxLayout" name="layoutPageLayout">
+       <item>
+        <widget class="QGroupBox" name="gridPolicyGroup">
+         <property name="title">
+          <string>Grid &amp; Arrangement</string>
+         </property>
+         <layout class="QFormLayout" name="gridPolicyForm">
+          <item row="0" column="0">
+           <widget class="QLabel" name="anchorLabel">
+            <property name="text">
+             <string>Layout origin:</string>
+            </property>
+           </widget>
+          </item>
+          <item row="0" column="1">
+           <widget class="QComboBox" name="layoutAnchor"/>
+          </item>
+          <item row="1" column="0">
+           <widget class="QLabel" name="arrangeModeLabel">
+            <property name="text">
+             <string>Arrange mode:</string>
+            </property>
+           </widget>
+          </item>
+          <item row="1" column="1">
+           <widget class="QComboBox" name="arrangeMode"/>
+          </item>
+          <item row="2" column="0" colspan="2">
+           <widget class="QCheckBox" name="allSticky">
+            <property name="text">
+             <string>Pin automatically placed items to their current positions</string>
+            </property>
+           </widget>
+          </item>
+         </layout>
+        </widget>
+       </item>
+       <item>
+        <widget class="QGroupBox" name="spacingGroup">
+         <property name="title">
+          <string>Spacing &amp; Margins</string>
+         </property>
+         <layout class="QGridLayout" name="spacingGrid">
+          <item row="0" column="0">
+           <widget class="QLabel" name="cellMarginsLabel">
+            <property name="text">
+             <string>Minimum item margins:</string>
+            </property>
+           </widget>
+          </item>
+          <item row="0" column="1">
+           <widget class="QSpinBox" name="hMargin">
+            <property name="suffix">
+             <string> px</string>
+            </property>
+            <property name="maximum">
+             <number>64</number>
+            </property>
+            <property name="value">
+             <number>6</number>
+            </property>
+           </widget>
+          </item>
+          <item row="0" column="2">
+           <widget class="QLabel" name="marginCrossLabel">
+            <property name="text">
+             <string>x</string>
+            </property>
+            <property name="alignment">
+             <set>Qt::AlignCenter</set>
+            </property>
+           </widget>
+          </item>
+          <item row="0" column="3">
+           <widget class="QSpinBox" name="vMargin">
+            <property name="suffix">
+             <string> px</string>
+            </property>
+            <property name="maximum">
+             <number>64</number>
+            </property>
+            <property name="value">
+             <number>4</number>
+            </property>
+           </widget>
+          </item>
+          <item row="0" column="4">
+           <widget class="QCheckBox" name="lockMargins">
+            <property name="text">
+             <string>Lock</string>
+            </property>
+           </widget>
+          </item>
+          <item row="1" column="0">
+           <widget class="QLabel" name="workAreaLabel">
+            <property name="text">
+             <string>Work area padding (L / T / R / B):</string>
+            </property>
+           </widget>
+          </item>
+          <item row="1" column="1">
+           <widget class="QSpinBox" name="leftMargin">
+            <property name="suffix">
+             <string> px</string>
+            </property>
+            <property name="maximum">
+             <number>400</number>
+            </property>
+           </widget>
+          </item>
+          <item row="1" column="2">
+           <widget class="QSpinBox" name="topMargin">
+            <property name="suffix">
+             <string> px</string>
+            </property>
+            <property name="maximum">
+             <number>400</number>
+            </property>
+           </widget>
+          </item>
+          <item row="1" column="3">
+           <widget class="QSpinBox" name="rightMargin">
+            <property name="suffix">
+             <string> px</string>
+            </property>
+            <property name="maximum">
+             <number>400</number>
+            </property>
+           </widget>
+          </item>
+          <item row="1" column="4">
+           <widget class="QSpinBox" name="bottomMargin">
+            <property name="suffix">
+             <string> px</string>
+            </property>
+            <property name="maximum">
+             <number>400</number>
+            </property>
+           </widget>
+          </item>
+         </layout>
+        </widget>
+       </item>
+       <item>
+        <widget class="QGroupBox" name="waylandGroup">
+         <property name="title">
+          <string>Wayland Layer-Shell (Noctalia Compatibility)</string>
+         </property>
+         <layout class="QFormLayout" name="waylandForm">
+          <item row="0" column="0">
+           <widget class="QLabel" name="layerLabel">
+            <property name="text">
+             <string>Layer:</string>
+            </property>
+           </widget>
+          </item>
+          <item row="0" column="1">
+           <widget class="QComboBox" name="surfaceLayer"/>
+          </item>
+          <item row="1" column="0">
+           <widget class="QLabel" name="keyboardFocusLabel">
+            <property name="text">
+             <string>Keyboard focus:</string>
+            </property>
+           </widget>
+          </item>
+          <item row="1" column="1">
+           <widget class="QComboBox" name="keyboardFocus"/>
+          </item>
+          <item row="2" column="0">
+           <widget class="QLabel" name="namespaceLabel">
+            <property name="text">
+             <string>Layer namespace:</string>
+            </property>
+           </widget>
+          </item>
+          <item row="2" column="1">
+           <widget class="QLineEdit" name="layerNamespace">
+            <property name="toolTip">
+             <string>Used by Wayland compositor rules to order noctalia-desktop relative to noctalia-desktop-widget-* surfaces. Changing this takes effect on restart.</string>
+            </property>
+            <property name="placeholderText">
+             <string>noctalia-desktop</string>
+            </property>
+           </widget>
+          </item>
+          <item row="3" column="0" colspan="2">
+           <widget class="QCheckBox" name="respectExclusiveZones">
+            <property name="toolTip">
+             <string>Use exclusive_zone = 0 so the compositor automatically avoids Noctalia bar and dock reserved zones.</string>
+            </property>
+            <property name="text">
+             <string>Respect bar and dock exclusive zones</string>
+            </property>
+           </widget>
+          </item>
+         </layout>
+        </widget>
+       </item>
+       <item>
+        <spacer name="layoutSpacer">
+         <property name="orientation">
+          <enum>Qt::Vertical</enum>
+         </property>
+         <property name="sizeHint" stdset="0">
+          <size>
+           <width>20</width>
+           <height>10</height>
+          </size>
+         </property>
+        </spacer>
+       </item>
+      </layout>
+     </widget>
+     <widget class="QWidget" name="advancedPage">
+      <attribute name="title">
+       <string>Advanced</string>
+      </attribute>
+      <layout class="QVBoxLayout" name="advancedPageLayout">
+       <item>
+        <widget class="QGroupBox" name="shortcutsGroup">
+         <property name="title">
+          <string>Visible System Shortcuts</string>
+         </property>
+         <layout class="QVBoxLayout" name="shortcutsLayout">
+          <item>
+           <widget class="QCheckBox" name="homeBox">
+            <property name="text">
+             <string>Home</string>
+            </property>
+            <property name="icon">
+             <iconset theme="user-home"/>
+            </property>
+           </widget>
+          </item>
+          <item>
+           <widget class="QCheckBox" name="trashBox">
+            <property name="text">
+             <string>Trash</string>
+            </property>
+            <property name="icon">
+             <iconset theme="user-trash"/>
+            </property>
+           </widget>
+          </item>
+          <item>
+           <widget class="QCheckBox" name="computerBox">
+            <property name="text">
+             <string>Computer</string>
+            </property>
+            <property name="icon">
+             <iconset theme="computer"/>
+            </property>
+           </widget>
+          </item>
+          <item>
+           <widget class="QCheckBox" name="networkBox">
+            <property name="text">
+             <string>Network</string>
+            </property>
+           </widget>
+          </item>
+         </layout>
+        </widget>
+       </item>
+       <item>
+        <widget class="QGroupBox" name="externalAppsGroup">
+         <property name="title">
+          <string>External Commands</string>
+         </property>
+         <layout class="QFormLayout" name="externalAppsForm">
+          <item row="0" column="0">
+           <widget class="QLabel" name="fileManagerLabel">
+            <property name="text">
+             <string>File manager:</string>
+            </property>
+           </widget>
+          </item>
+          <item row="0" column="1">
+           <widget class="QLineEdit" name="fileManagerEdit">
+            <property name="placeholderText">
+             <string>Leave empty to use XDG default (inode/directory)</string>
+            </property>
+           </widget>
+          </item>
+          <item row="1" column="0">
+           <widget class="QLabel" name="terminalLabel">
+            <property name="text">
+             <string>Terminal:</string>
+            </property>
+           </widget>
+          </item>
+          <item row="1" column="1">
+           <widget class="QLineEdit" name="terminalEdit">
+            <property name="placeholderText">
+             <string>Auto-detect (e.g. ghostty, kitty, foot, alacritty)</string>
+            </property>
+           </widget>
+          </item>
+          <item row="2" column="0">
+           <widget class="QLabel" name="quickLookLabel">
+            <property name="text">
+             <string>Quick Look (Space):</string>
+            </property>
+           </widget>
+          </item>
+          <item row="2" column="1">
+           <widget class="QLineEdit" name="quickLookEdit">
+            <property name="placeholderText">
+             <string>Optional preview command (e.g. sushi, gloobus-preview)</string>
+            </property>
+           </widget>
+          </item>
+         </layout>
+        </widget>
+       </item>
+       <item>
+        <widget class="QCheckBox" name="noItemTooltip">
+         <property name="text">
+          <string>Do not show file tooltips</string>
+         </property>
+        </widget>
+       </item>
+       <item>
+        <widget class="QCheckBox" name="showNoctaliaMenuActions">
+         <property name="text">
+          <string>Show Noctalia actions in desktop context menu</string>
+         </property>
+        </widget>
+       </item>
+       <item>
+        <spacer name="advancedSpacer">
+         <property name="orientation">
+          <enum>Qt::Vertical</enum>
+         </property>
+         <property name="sizeHint" stdset="0">
+          <size>
+           <width>20</width>
+           <height>10</height>
+          </size>
+         </property>
+        </spacer>
+       </item>
+      </layout>
+     </widget>
+    </widget>
+   </item>
+   <item>
+    <widget class="QDialogButtonBox" name="buttonBox">
+     <property name="orientation">
+      <enum>Qt::Horizontal</enum>
+     </property>
+     <property name="standardButtons">
+      <set>QDialogButtonBox::Apply|QDialogButtonBox::Cancel|QDialogButtonBox::Ok</set>
+     </property>
+    </widget>
+   </item>
+  </layout>
+ </widget>
+ <customwidgets>
+  <customwidget>
+   <class>Fm::ColorButton</class>
+   <extends>QPushButton</extends>
+   <header location="global">libfm-qt6/colorbutton.h</header>
+  </customwidget>
+  <customwidget>
+   <class>Fm::FontButton</class>
+   <extends>QPushButton</extends>
+   <header location="global">libfm-qt6/fontbutton.h</header>
+  </customwidget>
+ </customwidgets>
+ <resources/>
+ <connections>
+  <connection>
+   <sender>buttonBox</sender>
+   <signal>accepted()</signal>
+   <receiver>DesktopPreferencesDialog</receiver>
+   <slot>accept()</slot>
+  </connection>
+  <connection>
+   <sender>buttonBox</sender>
+   <signal>rejected()</signal>
+   <receiver>DesktopPreferencesDialog</receiver>
+   <slot>reject()</slot>
+  </connection>
+ </connections>
+</ui>

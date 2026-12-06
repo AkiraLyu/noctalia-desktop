@@ -1,70 +1,51 @@
-# PCManFM-Qt
+# noctalia-desktop
 
-## Overview
+`noctalia-desktop` 是基于 `pcmanfm-qt`（GPLv2+）裁剪重构的透明 Wayland 桌面图标层，专为 Noctalia 桌面壳层设计。程序移除了文件管理窗口、标签页、卷自动挂载与内置壁纸渲染，仅保留 `XDG_DESKTOP_DIR` 图标显示、拖拽布局、右键菜单与快捷键操作，以全透明 Alpha 表面透传底层 Noctalia 壁纸，并将文件夹打开、壁纸选择与桌面小组件编辑委派给外部默认文件管理器和 Noctalia Shell。
 
-PCManFM-Qt is a Qt-based file manager which uses `GLib` for file management.
-It was started as the Qt port of PCManFM, the file manager of [LXDE](https://lxde.org).
+## 依赖项
 
-PCManFM-Qt is used by LXQt for handling the desktop. Nevertheless, it can also be used
-independently of LXQt and with any desktop environment, whether under X11 or under Wayland.
+- CMake `>= 3.20` 与支持 C++20 的编译器
+- Qt 6（`Core`、`DBus`、`Widgets`）`>= 6.6`
+- `libfm-qt6` `>= 2.0`
+- `layer-shell-qt` `>= 6.0`
+- 可选：GVFS（用于 `trash:///` 回收站监控与虚拟文件系统支持）
 
-PCManFM-Qt is licensed under the terms of the
-[GPLv2](https://www.gnu.org/licenses/gpl-2.0.en.html) or any later version. See
-file LICENSE for its full text.  
+## 构建与测试
 
-## Installation
+```bash
+cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build
+ctest --test-dir build --output-on-failure
+```
 
-### Compiling source code
+安装至系统或本地前缀：
 
-The build dependencies are CMake, [lxqt-build-tools](https://github.com/lxqt/lxqt-build-tools),
-[libfm-qt](https://github.com/lxqt/libfm-qt), and layer-shell-qt (for the desktop support under Wayland).
+```bash
+cmake --install build --prefix /usr/local
+```
 
-GVFS is an optional dependency. It provides important functionalities like Trash support.
+## 运行与命令行控制
 
-Code configuration is handled by CMake. CMake variable `CMAKE_INSTALL_PREFIX`
-has to be set to `/usr` on most operating systems. Depending on the way library
-paths are dealt with on 64bit systems, variables like `CMAKE_INSTALL_LIBDIR` may
-have to be set as well.  
+直接执行 `noctalia-desktop` 会为每个 Wayland 输出创建独立的透明 `wlr-layer-shell` 桌面窗口，默认位于 `bottom` 层、命名空间为 `noctalia-desktop`，并以 `exclusive_zone = 0` 自动避让 Noctalia 顶栏与 Dock 的预留区域。图标默认采用 macOS 风格的右上角起始网格排列（`top-right`、`snap-to-grid`）。
 
-To build run `make`, to install `make install`, which accepts the variable `DESTDIR`
-as usual.
+| 参数 | 作用 |
+| --- | --- |
+| `--profile <NAME>` | 指定配置目录名称，默认为 `default` |
+| `--layer <bottom\|background>` | 临时覆盖当前会话的 Layer-Shell 层级 |
+| `--show` / `--hide` / `--toggle` | 显示、隐藏或切换桌面图标可见性，可配合 `--screen <OUTPUT>` 指定输出 |
+| `--clean-up` | 清除自定义图标坐标并按当前排序重新排列 |
+| `--reload` | 重新读取磁盘配置文件并刷新桌面窗口 |
+| `--preferences [--page <general\|layout\|advanced>]` | 打开桌面偏好设置窗口（兼容 `--desktop-pref=<PAGE>`） |
+| `--desktop-off` | 关闭桌面图标层 |
+| `--daemon` | 无窗口时保持进程常驻 |
+| `--quit` | 通知正在运行的主实例保存图标位置并退出 |
 
-### Binary packages
+## 配置与 DBus 接口
 
-Official binary packages are available in Arch Linux, Debian,
-Fedora and openSUSE (Leap and Tumbleweed) and most other distributions.
+配置文件位于 `$XDG_CONFIG_HOME/noctalia-desktop/<profile>/settings.conf`，各输出图标坐标保存于同目录的 `desktop-items-<output>.conf`。程序注册独立会话总线服务 `org.noctalia.Desktop`（对象路径 `/Desktop`），不占用 `org.pcmanfm.PCManFM` 或 `org.freedesktop.FileManager1`，可与系统已安装的 `pcmanfm-qt` 并行共存。
 
-## Usage
+Noctalia 桌面小组件同样运行在 `bottom` 层（命名空间为 `noctalia-desktop-widget-*`）。若合成器将晚启动的 `noctalia-desktop` 置于小组件之上，可在合成器规则中将命名空间 `noctalia-desktop` 固定在小组件之下，或在配置 `[Wayland]` 中调整 `Layer`。桌面右键菜单在检测到 `$XDG_RUNTIME_DIR/noctalia-$WAYLAND_DISPLAY.sock` 或 `noctalia` 命令时，会直接提供壁纸选择（`panel-open wallpaper`）与桌面小组件编辑（`desktop-widgets-edit`）入口。
 
-The file manager functionality should be self-explanatory. For advanced functionalities,
-see the [wiki](https://github.com/lxqt/pcmanfm-qt/wiki).
+## 许可证
 
-Handling of the desktop deserves some notes:
-
-To handle the desktop, the binary `pcmanfm-qt` has to be launched with the
-`--desktop` option. Optionally, `--profile` can be used for loading and
-saving settings specific to certain session types, like different
-desktop environments. In an LXQt session, PCManFM-Qt is launched as an
-[LXQt Module](https://github.com/lxqt/lxqt-session#lxqt-modules).
-
-The desktop can be configured by the dialog "Desktop Preferences". Technically,
-it corresponds to launching `pcmanfm-qt` with the option `--desktop-pref`. It
-is available in LXQt desktop's context menu and included as the "Desktop" item in
-the Preferences sub-menu of LXQt Panel's main menu as well as the "LXQt Settings"
-section of [Configuration Center](https://github.com/lxqt/lxqt-config#configuration-center).  
-
-All (command-line) options are explained in detail in `man 1 pcmanfm-qt`.  
-
-## Development
-
-Issues should go to the tracker of PCManFM-Qt at https://github.com/lxqt/pcmanfm-qt/issues.
-
-
-### Translation
-
-Translations can be done in [LXQt-Weblate](https://translate.lxqt-project.org/projects/lxqt-desktop/pcmanfm-qt/)
-
-<a href="https://translate.lxqt-project.org/projects/lxqt-desktop/pcmanfm-qt/">
-<img src="https://translate.lxqt-project.org/widgets/lxqt-desktop/-/pcmanfm-qt/multi-auto.svg" alt="Translation status" />
-</a>
-
+遵循 GNU General Public License v2.0 或更高版本，详见 [LICENSE](LICENSE)。

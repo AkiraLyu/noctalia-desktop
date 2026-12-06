@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Noctalia Desktop
+Comment=Transparent Wayland desktop icon layer for Noctalia Shell
+Exec=noctalia-desktop
+TryExec=noctalia-desktop
+Icon=user-desktop
+X-GNOME-Autostart-enabled=false
+NoDisplay=true

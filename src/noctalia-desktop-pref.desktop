@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Noctalia Desktop Preferences
+GenericName=Desktop Icon Settings
+Comment=Configure transparent desktop icons, layout, and Wayland layer options
+Exec=noctalia-desktop --preferences
+TryExec=noctalia-desktop
+Icon=user-desktop
+Categories=Settings;Qt;DesktopSettings;
+StartupNotify=false

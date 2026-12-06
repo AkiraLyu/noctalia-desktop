@@ -1,0 +1,95 @@
+add_library(noctalia_desktop_layout STATIC
+    layoutengine.cpp
+    layoutengine.h
+)
+
+target_link_libraries(noctalia_desktop_layout
+    PUBLIC
+        Qt6::Core
+)
+
+target_include_directories(noctalia_desktop_layout
+    PUBLIC
+        ${CMAKE_CURRENT_SOURCE_DIR}
+)
+
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(noctalia_desktop_layout PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+
+set(NOCTALIA_DESKTOP_SRCS
+    main.cpp
+    application.cpp
+    application.h
+    settings.cpp
+    settings.h
+    xdgdir.cpp
+    xdgdir.h
+    launcher.cpp
+    launcher.h
+    surface.cpp
+    surface.h
+    shellbridge.cpp
+    shellbridge.h
+    desktopview.cpp
+    desktopview.h
+    desktopwindow.cpp
+    desktopwindow.h
+    desktoppreferencesdialog.cpp
+    desktoppreferencesdialog.h
+    desktopentrydialog.cpp
+    desktopentrydialog.h
+)
+
+set(NOCTALIA_DESKTOP_UIS
+    desktop-preferences.ui
+    desktop-folder.ui
+    desktopentrydialog.ui
+)
+
+qt6_add_dbus_adaptor(NOCTALIA_DESKTOP_DBUS_SRCS
+    org.noctalia.Desktop.xml
+    application.h
+    NoctaliaDesktop::Application
+    desktopadaptor
+    DesktopAdaptor
+)
+set_source_files_properties(${NOCTALIA_DESKTOP_DBUS_SRCS} PROPERTIES SKIP_AUTOGEN ON)
+
+add_executable(noctalia-desktop
+    ${NOCTALIA_DESKTOP_SRCS}
+    ${NOCTALIA_DESKTOP_DBUS_SRCS}
+    ${NOCTALIA_DESKTOP_UIS}
+)
+
+target_compile_definitions(noctalia-desktop
+    PRIVATE
+        NOCTALIA_DESKTOP_VERSION="${PROJECT_VERSION}"
+        NOCTALIA_DESKTOP_DATA_DIR="${CMAKE_INSTALL_FULL_DATADIR}/noctalia-desktop"
+)
+
+target_link_libraries(noctalia-desktop
+    PRIVATE
+        noctalia_desktop_layout
+        Qt6::Widgets
+        Qt6::DBus
+        LayerShellQtInterface
+        fm-qt6
+)
+
+if(KF6WindowSystem_FOUND)
+    target_compile_definitions(noctalia-desktop PRIVATE NOCTALIA_DESKTOP_HAS_KWINDOWSYSTEM=1)
+    target_link_libraries(noctalia-desktop PRIVATE KF6::WindowSystem)
+endif()
+
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(noctalia-desktop PRIVATE -Wall -Wextra)
+endif()
+
+install(TARGETS noctalia-desktop
+    RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+)
+
+install(FILES noctalia-desktop-pref.desktop
+    DESTINATION ${CMAKE_INSTALL_DATADIR}/applications
+)
