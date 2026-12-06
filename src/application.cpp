@@ -167,6 +167,8 @@ Application::Application(int& argc, char** argv)
       libFm_(),
       settings_(),
       themeManager_(this),
+      widgetTracker_(this),
+      volumeSource_(this),
       proxyStyle_(nullptr),
       defaultShortcuts_(),
       profileName_(QStringLiteral("default")),
@@ -251,6 +253,8 @@ void Application::init() {
         proxyStyle_ = new ProxyStyle();
         setStyle(proxyStyle_);
         connect(&themeManager_, &ThemeManager::themeChanged, this, &Application::onThemeChanged);
+        connect(&widgetTracker_, &WidgetTracker::widgetsChanged, this, &Application::onNoctaliaWidgetsChanged);
+        connect(&volumeSource_, &VolumeSource::volumesChanged, this, &Application::onVolumesChanged);
         connect(this, &QCoreApplication::aboutToQuit, this, &Application::onAboutToQuit);
         installSignalHandlers();
         userDesktopFolder_ = XdgDir::readDesktopDir();
@@ -304,12 +308,16 @@ bool Application::parseCommandLineArgs() {
     const QCommandLineOption cleanUpOpt(
         QStringLiteral("clean-up"),
         tr("Clear custom positions and re-arrange desktop items neatly"));
+    const QCommandLineOption exclusionRectsOpt(
+        QStringLiteral("set-exclusion-rects"),
+        tr("Override runtime exclusion rectangles (x,y,w,h;...; empty clears; optionally with --screen)"),
+        tr("SPEC"));
     const QCommandLineOption reloadOpt(
         QStringLiteral("reload"),
         tr("Reload configuration file from disk"));
     const QCommandLineOption screenOpt(
         {QStringLiteral("s"), QStringLiteral("screen")},
-        tr("Target output connector name for --show/--hide/--toggle/--clean-up"),
+        tr("Target output connector name for --show/--hide/--toggle/--clean-up/--set-exclusion-rects"),
         tr("OUTPUT"));
     const QCommandLineOption layerOpt(
         QStringLiteral("layer"),
@@ -338,6 +346,7 @@ bool Application::parseCommandLineArgs() {
         hideOpt,
         toggleOpt,
         cleanUpOpt,
+        exclusionRectsOpt,
         reloadOpt,
         screenOpt,
         layerOpt,
@@ -386,6 +395,9 @@ bool Application::parseCommandLineArgs() {
         if(parser.isSet(cleanUpOpt)) {
             iface.call(QStringLiteral("cleanUp"), targetScreen);
         }
+        if(parser.isSet(exclusionRectsOpt)) {
+            iface.call(QStringLiteral("setExclusionRects"), targetScreen, parser.value(exclusionRectsOpt));
+        }
         if(wantsPreferences) {
             iface.call(QStringLiteral("openPreferences"), prefPage);
         }
@@ -411,6 +423,11 @@ bool Application::parseCommandLineArgs() {
     if(proxyStyle_) {
         const DesktopTheme& t = themeManager_.theme();
         proxyStyle_->setRubberBandColors(t.rubberBandFill, t.rubberBandBorder);
+    }
+    syncNoctaliaServices(false);
+
+    if(parser.isSet(exclusionRectsOpt)) {
+        setExclusionRects(targetScreen, parser.value(exclusionRectsOpt));
     }
 
     if(parser.isSet(layerOpt)) {
@@ -488,20 +505,28 @@ void Application::onUserDirsChanged() {
     if(updated != userDesktopFolder_) {
         userDesktopFolder_ = updated;
         if(QDir(userDesktopFolder_).exists()) {
+            if(enableDesktopManager_) {
+                volumeSource_.configure(settings_.volumeFilter(), userDesktopFolder_);
+            }
             for(DesktopWindow* win : std::as_const(desktopWindows_)) {
                 win->setDesktopFolder();
             }
         }
         else {
+            if(enableDesktopManager_) {
+                volumeSource_.cleanupAll();
+            }
             qWarning("noctalia-desktop: desktop directory does not exist: %s", qPrintable(userDesktopFolder_));
         }
     }
 }
 
 void Application::onAboutToQuit() {
+    // Save icon coordinates BEFORE removing transient volume shortcuts so volume positions survive restarts.
     for(DesktopWindow* win : std::as_const(desktopWindows_)) {
         win->saveItemPositions();
     }
+    volumeSource_.cleanupAll();
     // Avoid persisting transient CLI --layer override unless the user explicitly saved preferences.
     if(cliLayerOverride_.has_value()) {
         Settings diskCopy;
@@ -510,6 +535,14 @@ void Application::onAboutToQuit() {
         settings_.setSurfaceLayer(savedLayer);
     }
     settings_.save();
+}
+
+void Application::syncNoctaliaServices(bool syncVolumes) {
+    const bool watchWidgets = settings_.avoidNoctaliaWidgets() || settings_.passthroughWidgetInput();
+    widgetTracker_.setEnabled(watchWidgets);
+    if(syncVolumes) {
+        volumeSource_.configure(settings_.volumeFilter(), XdgDir::readDesktopDir());
+    }
 }
 
 const QHash<QString, QKeySequence>& Application::defaultShortcuts() const {
@@ -559,6 +592,8 @@ void Application::desktopManager(bool enabled) {
     }
 
     if(enabled) {
+        syncNoctaliaServices(true);
+
         const auto allScreens = screens();
         for(QScreen* screen : allScreens) {
             connect(screen, &QScreen::geometryChanged, this, &Application::onScreenGeometryChanged);
@@ -583,6 +618,7 @@ void Application::desktopManager(bool enabled) {
             delete win;
         }
         desktopWindows_.clear();
+        volumeSource_.cleanupAll();
 
         const auto allScreens = screens();
         for(QScreen* screen : allScreens) {
@@ -635,6 +671,11 @@ void Application::cleanUp(const QString& screenName) {
     }
 }
 
+void Application::setExclusionRects(const QString& screenName, const QString& rectsSpec) {
+    const QVector<QRect> parsed = WidgetLayoutParser::parseExclusionRectsSpec(rectsSpec);
+    widgetTracker_.setManualExclusionRects(screenName, parsed);
+}
+
 void Application::reload() {
     settings_.load(profileName_);
     themeManager_.configure(settings_);
@@ -669,6 +710,18 @@ void Application::onThemeChanged(const DesktopTheme& theme) {
     }
 }
 
+void Application::onNoctaliaWidgetsChanged() {
+    for(DesktopWindow* win : std::as_const(desktopWindows_)) {
+        win->refreshNoctaliaWidgets();
+    }
+}
+
+void Application::onVolumesChanged() {
+    for(DesktopWindow* win : std::as_const(desktopWindows_)) {
+        win->queueRelayout(100);
+    }
+}
+
 bool Application::event(QEvent* event) {
     const bool handled = QApplication::event(event);
     if(isPrimaryInstance_ && event && event->type() == QEvent::ApplicationPaletteChange) {
@@ -683,6 +736,7 @@ void Application::updateDesktopsFromSettings(bool allowShortcutRemoval) {
         const DesktopTheme& t = themeManager_.theme();
         proxyStyle_->setRubberBandColors(t.rubberBandFill, t.rubberBandBorder);
     }
+    syncNoctaliaServices(enableDesktopManager_);
     for(int i = 0; i < desktopWindows_.size(); ++i) {
         desktopWindows_.at(i)->updateFromSettings(settings_, allowShortcutRemoval && i == 0);
     }

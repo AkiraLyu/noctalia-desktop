@@ -149,6 +149,14 @@ Settings::Settings()
       layerNamespace_(QStringLiteral("noctalia-desktop")),
       respectExclusiveZones_(true),
       keyboardFocusMode_(KeyboardFocusMode::OnDemand),
+      avoidNoctaliaWidgets_(true),
+      passthroughWidgetInput_(true),
+      widgetAvoidancePadding_(8),
+      showHardDisks_(false),
+      showExternalDisks_(true),
+      showRemovableMedia_(true),
+      showConnectedServers_(true),
+      volumesFirst_(true),
       showThumbnails_(true),
       customShortcuts_() {
 }
@@ -299,6 +307,17 @@ bool Settings::loadFile(const QString& filePath) {
     respectExclusiveZones_ = s.value(QStringLiteral("RespectExclusiveZones"), true).toBool();
     keyboardFocusMode_ = keyboardFocusModeFromString(
         s.value(QStringLiteral("KeyboardInteractivity"), QStringLiteral("on-demand")).toString());
+    avoidNoctaliaWidgets_ = s.value(QStringLiteral("AvoidNoctaliaWidgets"), true).toBool();
+    passthroughWidgetInput_ = s.value(QStringLiteral("PassthroughWidgetInput"), true).toBool();
+    setWidgetAvoidancePadding(s.value(QStringLiteral("WidgetAvoidancePadding"), 8).toInt());
+    s.endGroup();
+
+    s.beginGroup(QStringLiteral("Volumes"));
+    showHardDisks_ = s.value(QStringLiteral("ShowHardDisks"), false).toBool();
+    showExternalDisks_ = s.value(QStringLiteral("ShowExternalDisks"), true).toBool();
+    showRemovableMedia_ = s.value(QStringLiteral("ShowRemovableMedia"), true).toBool();
+    showConnectedServers_ = s.value(QStringLiteral("ShowConnectedServers"), true).toBool();
+    volumesFirst_ = s.value(QStringLiteral("VolumesFirst"), true).toBool();
     s.endGroup();
 
     s.beginGroup(QStringLiteral("Thumbnail"));
@@ -399,6 +418,17 @@ bool Settings::saveFile(const QString& filePath) const {
     s.setValue(QStringLiteral("Namespace"), layerNamespace_);
     s.setValue(QStringLiteral("RespectExclusiveZones"), respectExclusiveZones_);
     s.setValue(QStringLiteral("KeyboardInteractivity"), keyboardFocusModeToString(keyboardFocusMode_));
+    s.setValue(QStringLiteral("AvoidNoctaliaWidgets"), avoidNoctaliaWidgets_);
+    s.setValue(QStringLiteral("PassthroughWidgetInput"), passthroughWidgetInput_);
+    s.setValue(QStringLiteral("WidgetAvoidancePadding"), widgetAvoidancePadding_);
+    s.endGroup();
+
+    s.beginGroup(QStringLiteral("Volumes"));
+    s.setValue(QStringLiteral("ShowHardDisks"), showHardDisks_);
+    s.setValue(QStringLiteral("ShowExternalDisks"), showExternalDisks_);
+    s.setValue(QStringLiteral("ShowRemovableMedia"), showRemovableMedia_);
+    s.setValue(QStringLiteral("ShowConnectedServers"), showConnectedServers_);
+    s.setValue(QStringLiteral("VolumesFirst"), volumesFirst_);
     s.endGroup();
 
     s.beginGroup(QStringLiteral("Thumbnail"));
@@ -467,6 +497,19 @@ void Settings::setWorkAreaMargins(const QMargins& margins) {
 void Settings::setLayerNamespace(const QString& ns) {
     const QString cleaned = ns.trimmed();
     layerNamespace_ = cleaned.isEmpty() ? QStringLiteral("noctalia-desktop") : cleaned;
+}
+
+void Settings::setWidgetAvoidancePadding(int paddingPx) {
+    widgetAvoidancePadding_ = std::clamp(paddingPx, 0, 64);
+}
+
+VolumeFilter Settings::volumeFilter() const {
+    VolumeFilter filter;
+    filter.showHardDisks = showHardDisks_;
+    filter.showExternalDisks = showExternalDisks_;
+    filter.showRemovableMedia = showRemovableMedia_;
+    filter.showConnectedServers = showConnectedServers_;
+    return filter;
 }
 
 void Settings::setCustomShortcut(const QString& action, const QString& portableKey) {

@@ -14,6 +14,7 @@
 #include "layoutengine.h"
 #include "settings.h"
 #include "shellbridge.h"
+#include "surface.h"
 #include "xdgdir.h"
 
 #include <QDir>
@@ -119,6 +120,14 @@ DesktopPreferencesDialog::DesktopPreferencesDialog(QWidget* parent, Qt::WindowFl
 
     ui_.layerNamespace->setText(settings.layerNamespace());
     ui_.respectExclusiveZones->setChecked(settings.respectExclusiveZones());
+    ui_.avoidNoctaliaWidgets->setChecked(settings.avoidNoctaliaWidgets());
+    ui_.passthroughWidgetInput->setChecked(settings.passthroughWidgetInput());
+    if(!DesktopSurface::supportsInputRegionPassthrough()) {
+        ui_.passthroughWidgetInput->setText(
+            tr("Pass pointer clicks through Noctalia widget areas (unavailable in this build)"));
+        ui_.passthroughWidgetInput->setEnabled(false);
+    }
+    ui_.widgetAvoidancePadding->setValue(settings.widgetAvoidancePadding());
 
     // Advanced tab
     const QStringList ds = settings.desktopShortcuts();
@@ -129,6 +138,12 @@ DesktopPreferencesDialog::DesktopPreferencesDialog(QWidget* parent, Qt::WindowFl
     ui_.networkBox->setIcon(QIcon::fromTheme(
         QStringLiteral("network"),
         QIcon::fromTheme(QStringLiteral("folder-network"))));
+
+    ui_.showHardDisks->setChecked(settings.showHardDisks());
+    ui_.showExternalDisks->setChecked(settings.showExternalDisks());
+    ui_.showRemovableMedia->setChecked(settings.showRemovableMedia());
+    ui_.showConnectedServers->setChecked(settings.showConnectedServers());
+    ui_.volumesFirst->setChecked(settings.volumesFirst());
 
     ui_.fileManagerEdit->setText(settings.fileManager());
     ui_.terminalEdit->setText(settings.terminal());
@@ -153,7 +168,7 @@ void DesktopPreferencesDialog::setupDesktopFolderUi() {
     }
     desktopFolderWidget_ = new QWidget(this);
     uiDesktopFolder_.setupUi(desktopFolderWidget_);
-    ui_.advancedPageLayout->insertWidget(1, desktopFolderWidget_);
+    ui_.advancedPageLayout->insertWidget(2, desktopFolderWidget_);
     uiDesktopFolder_.verticalLayout->setContentsMargins(0, 0, 0, 0);
 
     desktopFolder_ = XdgDir::readDesktopDir();
@@ -261,6 +276,11 @@ void DesktopPreferencesDialog::applySettings() {
     settings.setKeyboardFocusMode(static_cast<KeyboardFocusMode>(ui_.keyboardFocus->currentData().toInt()));
     settings.setLayerNamespace(ui_.layerNamespace->text());
     settings.setRespectExclusiveZones(ui_.respectExclusiveZones->isChecked());
+    settings.setAvoidNoctaliaWidgets(ui_.avoidNoctaliaWidgets->isChecked());
+    if(DesktopSurface::supportsInputRegionPassthrough()) {
+        settings.setPassthroughWidgetInput(ui_.passthroughWidgetInput->isChecked());
+    }
+    settings.setWidgetAvoidancePadding(ui_.widgetAvoidancePadding->value());
 
     QStringList shortcuts;
     if(ui_.homeBox->isChecked()) {
@@ -276,6 +296,12 @@ void DesktopPreferencesDialog::applySettings() {
         shortcuts << QStringLiteral("Network");
     }
     settings.setDesktopShortcuts(shortcuts);
+
+    settings.setShowHardDisks(ui_.showHardDisks->isChecked());
+    settings.setShowExternalDisks(ui_.showExternalDisks->isChecked());
+    settings.setShowRemovableMedia(ui_.showRemovableMedia->isChecked());
+    settings.setShowConnectedServers(ui_.showConnectedServers->isChecked());
+    settings.setVolumesFirst(ui_.volumesFirst->isChecked());
 
     settings.setFileManager(ui_.fileManagerEdit->text());
     settings.setTerminal(ui_.terminalEdit->text());

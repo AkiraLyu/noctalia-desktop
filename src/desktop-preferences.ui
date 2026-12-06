@@ -465,6 +465,52 @@
             </property>
            </widget>
           </item>
+          <item row="4" column="0" colspan="2">
+           <widget class="QCheckBox" name="avoidNoctaliaWidgets">
+            <property name="toolTip">
+             <string>Watch Noctalia [desktop_widgets] configuration and keep icons out of active widget bounds.</string>
+            </property>
+            <property name="text">
+             <string>Avoid Noctalia desktop widgets when arranging icons</string>
+            </property>
+           </widget>
+          </item>
+          <item row="5" column="0" colspan="2">
+           <widget class="QCheckBox" name="passthroughWidgetInput">
+            <property name="toolTip">
+             <string>Subtract active widget bounds from wl_surface input region so clicks reach underlying Noctalia widgets without clipping rendering.</string>
+            </property>
+            <property name="text">
+             <string>Pass pointer clicks through Noctalia widget areas</string>
+            </property>
+           </widget>
+          </item>
+          <item row="6" column="0">
+           <widget class="QLabel" name="widgetAvoidancePaddingLabel">
+            <property name="text">
+             <string>Widget avoidance padding:</string>
+            </property>
+           </widget>
+          </item>
+          <item row="6" column="1">
+           <widget class="QSpinBox" name="widgetAvoidancePadding">
+            <property name="toolTip">
+             <string>Extra margin around Noctalia widgets and runtime DBus exclusion rectangles when laying out icons.</string>
+            </property>
+            <property name="suffix">
+             <string> px</string>
+            </property>
+            <property name="minimum">
+             <number>0</number>
+            </property>
+            <property name="maximum">
+             <number>64</number>
+            </property>
+            <property name="value">
+             <number>8</number>
+            </property>
+           </widget>
+          </item>
          </layout>
         </widget>
        </item>
@@ -528,6 +574,65 @@
            <widget class="QCheckBox" name="networkBox">
             <property name="text">
              <string>Network</string>
+            </property>
+           </widget>
+          </item>
+         </layout>
+        </widget>
+       </item>
+       <item>
+        <widget class="QGroupBox" name="volumesGroup">
+         <property name="title">
+          <string>Desktop Volumes (Read-Only)</string>
+         </property>
+         <layout class="QVBoxLayout" name="volumesLayout">
+          <item>
+           <widget class="QCheckBox" name="showHardDisks">
+            <property name="toolTip">
+             <string>Display already-mounted non-system internal partitions (never auto-mounts).</string>
+            </property>
+            <property name="text">
+             <string>Hard disks (internal non-system partitions)</string>
+            </property>
+           </widget>
+          </item>
+          <item>
+           <widget class="QCheckBox" name="showExternalDisks">
+            <property name="toolTip">
+             <string>Display mounted USB and removable external drives.</string>
+            </property>
+            <property name="text">
+             <string>External disks</string>
+            </property>
+           </widget>
+          </item>
+          <item>
+           <widget class="QCheckBox" name="showRemovableMedia">
+            <property name="toolTip">
+             <string>Display mounted ejectable drives, optical media, MTP, and camera devices.</string>
+            </property>
+            <property name="text">
+             <string>Removable media (ejectable, MTP, optical)</string>
+            </property>
+           </widget>
+          </item>
+          <item>
+           <widget class="QCheckBox" name="showConnectedServers">
+            <property name="toolTip">
+             <string>Display mounted network shares such as SMB, SFTP, WebDAV, and NFS.</string>
+            </property>
+            <property name="text">
+             <string>Connected servers (SMB, SFTP, WebDAV, NFS)</string>
+            </property>
+           </widget>
+          </item>
+          <item>
+           <widget class="QCheckBox" name="volumesFirst">
+            <property name="toolTip">
+             <string>Match macOS Finder desktop layout by ordering mounted volume icons ahead of regular files and folders.</string>
+            </property>
+            <property name="text">
+             <string>Place mounted volumes first (top-right priority)</string>
             </property>
            </widget>
           </item>

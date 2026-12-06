@@ -17,6 +17,7 @@
 #include "settings.h"
 #include "shellbridge.h"
 #include "surface.h"
+#include "widgettracker.h"
 #include "xdgdir.h"
 
 #include <QAction>
@@ -56,11 +57,13 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <iterator>
 #include <limits>
 #include <set>
 #include <vector>
 
 #include <libfm-qt6/core/fileinfo.h>
+#include <libfm-qt6/core/fileinfojob.h>
 #include <libfm-qt6/filemenu.h>
 #include <libfm-qt6/fileoperation.h>
 #include <libfm-qt6/filepropsdialog.h>
@@ -136,6 +139,10 @@ DesktopWindow::DesktopWindow(int screenIndex, const QString& screenName)
       screenName_(screenName),
       loadedDesktopDir_(),
       exclusionRects_(),
+      inputHoleRects_(),
+      lastAppliedInputHoles_(),
+      lastAppliedInputSize_(),
+      hasAppliedInputRegion_(false),
       customItemPos_(),
       customPosStorage_(),
       positionsDirty_(false),
@@ -447,6 +454,78 @@ void DesktopWindow::setExclusionRects(const QVector<QRect>& rects) {
     queueRelayout();
 }
 
+void DesktopWindow::refreshNoctaliaWidgets() {
+    auto* app = static_cast<Application*>(qApp);
+    if(!app) {
+        return;
+    }
+    const Settings& settings = app->settings();
+    const WidgetTracker& tracker = app->widgetTracker();
+    QScreen* scr = getDesktopScreen();
+    const bool isPrimary = (!scr || scr == qApp->primaryScreen());
+    const QSize logicalSize = !size().isEmpty()
+                                  ? size()
+                                  : (scr ? scr->geometry().size() : QSize());
+
+    QVector<QRect> nextExclusions;
+    if(settings.avoidNoctaliaWidgets()) {
+        nextExclusions = tracker.layoutExclusionRects(
+            screenName_, isPrimary, logicalSize, settings.widgetAvoidancePadding());
+    }
+    else {
+        const int pad = std::max(0, settings.widgetAvoidancePadding());
+        const QRect bounds(QPoint(0, 0), logicalSize);
+        const QVector<QRect> manual = tracker.manualExclusionRects(screenName_);
+        for(const QRect& r : manual) {
+            const QRect expanded = r.adjusted(-pad, -pad, pad, pad);
+            const QRect clipped = bounds.isEmpty() ? expanded : expanded.intersected(bounds);
+            if(!clipped.isEmpty()) {
+                nextExclusions.push_back(clipped);
+            }
+        }
+    }
+    setExclusionRects(nextExclusions);
+
+    if(settings.passthroughWidgetInput()) {
+        inputHoleRects_ = tracker.inputHoleRects(screenName_, isPrimary, logicalSize);
+    }
+    else {
+        inputHoleRects_.clear();
+    }
+    syncInputRegion(false);
+}
+
+void DesktopWindow::syncInputRegion(bool force) {
+    auto* app = static_cast<Application*>(qApp);
+    if(!app || !app->underWayland() || !DesktopSurface::supportsInputRegionPassthrough()) {
+        return;
+    }
+    if(!isVisible() || size().isEmpty()) {
+        return;
+    }
+    if(inputHoleRects_.isEmpty()) {
+        if(!hasAppliedInputRegion_) {
+            return;
+        }
+        if(DesktopSurface::setInputHoleRects(this, {})) {
+            lastAppliedInputHoles_.clear();
+            lastAppliedInputSize_ = QSize();
+            hasAppliedInputRegion_ = false;
+        }
+        return;
+    }
+    if(!force && hasAppliedInputRegion_
+       && lastAppliedInputHoles_ == inputHoleRects_
+       && lastAppliedInputSize_ == size()) {
+        return;
+    }
+    if(DesktopSurface::setInputHoleRects(this, inputHoleRects_)) {
+        lastAppliedInputHoles_ = inputHoleRects_;
+        lastAppliedInputSize_ = size();
+        hasAppliedInputRegion_ = true;
+    }
+}
+
 void DesktopWindow::setDesktopFolder() {
     const QString desktopDir = XdgDir::readDesktopDir();
     if(folder_ && model_ && loadedDesktopDir_ == desktopDir) {
@@ -539,7 +618,7 @@ void DesktopWindow::updateFromSettings(Settings& settings, bool allowShortcutRem
         DesktopSurface::updateWaylandLayer(this, cfg);
     }
 
-    exclusionRects_ = NoctaliaBridge::widgetExclusionRects(screenName_);
+    refreshNoctaliaWidgets();
 
     queueRelayout();
     update();
@@ -755,8 +834,72 @@ bool DesktopWindow::isTrashCan(const std::shared_ptr<const Fm::FileInfo>& file) 
     return false;
 }
 
+std::optional<MountedVolumeInfo> DesktopWindow::volumeForFile(
+    const std::shared_ptr<const Fm::FileInfo>& file) const {
+    if(!file || !file->isDesktopEntry()) {
+        return std::nullopt;
+    }
+    const QString qName = QString::fromStdString(file->name());
+    if(!VolumeClassifier::isVolumeShortcutFileName(qName)) {
+        return std::nullopt;
+    }
+    auto* app = static_cast<Application*>(qApp);
+    return app ? app->volumeSource().findByFileName(qName) : std::nullopt;
+}
+
+void DesktopWindow::showVolumeProperties(
+    const MountedVolumeInfo& vol,
+    const std::shared_ptr<const Fm::FileInfo>& fallbackFile) {
+    Fm::FilePathList targetPaths;
+    targetPaths.push_back(Fm::FilePath::fromUri(vol.rootUri.toUtf8().constData()));
+    auto* job = new Fm::FileInfoJob(std::move(targetPaths));
+    job->setAutoDelete(false);
+    QPointer<DesktopWindow> guard(this);
+    connect(job, &Fm::Job::finished, qApp, [guard, job, fallbackFile]() {
+        if(DesktopWindow* win = guard.data()) {
+            if(!job->files().empty() && job->files().front()) {
+                Fm::FilePropsDialog::showForFile(job->files().front(), win);
+            }
+            else if(fallbackFile) {
+                Fm::FilePropsDialog::showForFile(fallbackFile, win);
+            }
+        }
+        job->deleteLater();
+    });
+    job->runAsync();
+}
+
+void DesktopWindow::handleDropOntoVolume(
+    const MountedVolumeInfo& vol,
+    const Fm::FilePathList& paths,
+    Qt::KeyboardModifiers modifiers) {
+    if(paths.empty() || vol.rootUri.isEmpty()) {
+        return;
+    }
+    const Fm::FilePath dest = Fm::FilePath::fromUri(vol.rootUri.toUtf8().constData());
+    if(modifiers.testFlag(Qt::ShiftModifier)) {
+        Fm::FileOperation::moveFiles(paths, dest, this);
+    }
+    else {
+        // Match macOS Finder external-volume drop semantics: copy by default.
+        Fm::FileOperation::copyFiles(paths, dest, this);
+    }
+}
+
 void DesktopWindow::trustOurDesktopShortcut(const std::shared_ptr<const Fm::FileInfo>& file) const {
     if(!file || file->isTrustable()) {
+        return;
+    }
+    const QString qName = QString::fromStdString(file->name());
+    if(VolumeClassifier::isVolumeShortcutFileName(qName)) {
+        const auto local = file->path().localPath();
+        auto* app = static_cast<Application*>(qApp);
+        if(local && app) {
+            const QString url = readKeyFileString(local.get(), "URL");
+            if(app->volumeSource().isActiveVolumeShortcut(qName, url)) {
+                file->setTrustable(true);
+            }
+        }
         return;
     }
     QString marker;
@@ -779,6 +922,10 @@ void DesktopWindow::trustOurDesktopShortcut(const std::shared_ptr<const Fm::File
 
 void DesktopWindow::resizeEvent(QResizeEvent* event) {
     QWidget::resizeEvent(event);
+    refreshNoctaliaWidgets();
+    if(!inputHoleRects_.isEmpty() || hasAppliedInputRegion_) {
+        QTimer::singleShot(0, this, [this] { syncInputRegion(true); });
+    }
     queueRelayout(100);
 }
 
@@ -794,6 +941,63 @@ void DesktopWindow::onFileClicked(int type, const std::shared_ptr<const Fm::File
     }
 
     if(fileInfo && type == Fm::FolderView::ContextMenuClick && hasSelection()) {
+        if(const auto vol = volumeForFile(fileInfo); vol.has_value() && selectedIndexes().size() == 1) {
+            auto* app = static_cast<Application*>(qApp);
+            const Settings& settings = app->settings();
+            QMenu menu(this);
+
+            QAction* openAct = menu.addAction(QIcon::fromTheme(QStringLiteral("document-open")), tr("Open"));
+            connect(openAct, &QAction::triggered, this, [this, fileInfo] {
+                onFileClicked(Fm::FolderView::ActivatedClick, fileInfo);
+            });
+
+            if(!vol->localPath.isEmpty()) {
+                QAction* termAct = menu.addAction(
+                    QIcon::fromTheme(QStringLiteral("utilities-terminal")),
+                    tr("Open in Terminal"));
+                const QString localPath = vol->localPath;
+                connect(termAct, &QAction::triggered, this, [app, localPath] {
+                    app->openFolderInTerminal(Fm::FilePath::fromLocalPath(localPath.toUtf8().constData()));
+                });
+            }
+
+            QAction* quickLookAct = menu.addAction(
+                QIcon::fromTheme(QStringLiteral("quickview"), QIcon::fromTheme(QStringLiteral("document-preview"))),
+                tr("Quick Look"));
+            quickLookAct->setShortcut(QKeySequence(Qt::Key_Space));
+            connect(quickLookAct, &QAction::triggered, this, &DesktopWindow::onQuickLookActivated);
+
+            if(settings.arrangeMode() != ArrangeMode::KeepSorted && !settings.allSticky()) {
+                menu.addSeparator();
+                QAction* stickAct = menu.addAction(tr("Stic&k to Current Position"));
+                stickAct->setCheckable(true);
+                stickAct->setChecked(customItemPos_.contains(fileInfo->name()));
+                connect(stickAct, &QAction::toggled, this, &DesktopWindow::onStickToCurrentPos);
+            }
+
+            menu.addSeparator();
+            const QString detachLabel = vol->canEject
+                                            ? tr("Eject \"%1\"").arg(vol->displayName)
+                                            : tr("Unmount \"%1\"").arg(vol->displayName);
+            QAction* detachAct = menu.addAction(QIcon::fromTheme(QStringLiteral("media-eject")), detachLabel);
+            detachAct->setEnabled(vol->canEject || vol->canUnmount);
+            const QString rootUri = vol->rootUri;
+            connect(detachAct, &QAction::triggered, this, [this, app, rootUri] {
+                app->volumeSource().ejectOrUnmount(rootUri, this);
+            });
+
+            QAction* infoAct = menu.addAction(
+                QIcon::fromTheme(QStringLiteral("document-properties")),
+                tr("Get Info"));
+            const MountedVolumeInfo volCopy = *vol;
+            connect(infoAct, &QAction::triggered, this, [this, volCopy, fileInfo] {
+                showVolumeProperties(volCopy, fileInfo);
+            });
+
+            menu.exec(QCursor::pos());
+            return;
+        }
+
         QString marker;
         if(isManagedShortcut(fileInfo, &marker)) {
             const Settings& settings = static_cast<Application*>(qApp)->settings();
@@ -1103,7 +1307,13 @@ void DesktopWindow::onRowsAboutToBeRemoved(const QModelIndex& /*parent*/, int /*
         bool changed = false;
         const QString desktopDir = XdgDir::readDesktopDir() + QLatin1Char('/');
         for(auto it = customItemPos_.cbegin(); it != customItemPos_.cend();) {
-            if(!QFile::exists(desktopDir + QString::fromStdString(it->first))) {
+            const QString entryName = QString::fromStdString(it->first);
+            if(VolumeClassifier::isVolumeShortcutFileName(entryName)) {
+                // Keep saved volume positions across unmount/remount and clean exit.
+                ++it;
+                continue;
+            }
+            if(!QFile::exists(desktopDir + entryName)) {
                 it = customItemPos_.erase(it);
                 changed = true;
             }
@@ -1276,11 +1486,19 @@ void DesktopWindow::relayoutItems() {
     retrieveCustomPos();
 
     const Settings& settings = static_cast<Application*>(qApp)->settings();
+    const bool volumesFirst = settings.volumesFirst();
     const int rowCount = proxyModel_->rowCount();
     std::vector<LayoutItem> layoutItems;
     layoutItems.reserve(static_cast<size_t>(rowCount));
     std::vector<QModelIndex> rowIndexes;
     rowIndexes.reserve(static_cast<size_t>(rowCount));
+
+    std::vector<LayoutItem> regularItems;
+    std::vector<QModelIndex> regularIndexes;
+    if(volumesFirst) {
+        regularItems.reserve(static_cast<size_t>(rowCount));
+        regularIndexes.reserve(static_cast<size_t>(rowCount));
+    }
 
     for(int row = 0; row < rowCount; ++row) {
         const QModelIndex idx = proxyModel_->index(row, 0);
@@ -1300,8 +1518,23 @@ void DesktopWindow::relayoutItems() {
 
         const QVariant sizeHint = idx.data(Qt::SizeHintRole);
         const int visualWidth = sizeHint.isValid() ? sizeHint.toSize().width() : cfg.cellSize.width();
-        layoutItems.push_back(LayoutItem{name, visualWidth});
-        rowIndexes.push_back(idx);
+        LayoutItem item{name, visualWidth};
+        if(volumesFirst && !volumeForFile(file).has_value()) {
+            regularItems.push_back(std::move(item));
+            regularIndexes.push_back(idx);
+        }
+        else {
+            layoutItems.push_back(std::move(item));
+            rowIndexes.push_back(idx);
+        }
+    }
+
+    if(volumesFirst && !regularItems.empty()) {
+        layoutItems.insert(
+            layoutItems.end(),
+            std::make_move_iterator(regularItems.begin()),
+            std::make_move_iterator(regularItems.end()));
+        rowIndexes.insert(rowIndexes.end(), regularIndexes.begin(), regularIndexes.end());
     }
 
     const bool stickAll = settings.allSticky() && cfg.arrangeMode != ArrangeMode::KeepSorted;
@@ -1403,7 +1636,14 @@ void DesktopWindow::saveItemPositions() {
 }
 
 void DesktopWindow::storeCustomPos(bool scheduleSave) {
-    customPosStorage_ = customItemPos_;
+    std::unordered_map<std::string, QPoint> updated = customItemPos_;
+    for(const auto& entry : customPosStorage_) {
+        if(VolumeClassifier::isVolumeShortcutFileName(QString::fromStdString(entry.first))
+           && !updated.contains(entry.first)) {
+            updated.emplace(entry.first, entry.second);
+        }
+    }
+    customPosStorage_ = std::move(updated);
     positionsDirty_ = true;
     if(scheduleSave && positionSaveTimer_) {
         positionSaveTimer_->start(kPositionSaveDebounceMs);
@@ -1438,6 +1678,7 @@ void DesktopWindow::onStickToCurrentPos(bool toggled) {
                                            : IconLayoutEngine::alignToGrid(cfg, p);
             }
             else if(customItemPos_.erase(name) > 0) {
+                customPosStorage_.erase(name);
                 needRelayout = true;
             }
         }
@@ -1504,7 +1745,14 @@ void DesktopWindow::onDeleteActivated() {
     if(desktopHideItems_) {
         return;
     }
-    const auto paths = selectedFilePaths();
+    const auto files = selectedFiles();
+    Fm::FilePathList paths;
+    paths.reserve(files.size());
+    for(const auto& info : files) {
+        if(info && !volumeForFile(info).has_value()) {
+            paths.push_back(info->path());
+        }
+    }
     if(paths.empty()) {
         return;
     }
@@ -1525,12 +1773,19 @@ void DesktopWindow::onRenameActivated() {
     if(selectedIndexes().size() == 1) {
         const QModelIndex cur = listView_->currentIndex();
         if(cur.isValid()) {
+            const auto info = proxyModel_ ? proxyModel_->fileInfoFromIndex(cur) : nullptr;
+            if(volumeForFile(info).has_value()) {
+                return;
+            }
             listView_->edit(cur);
             return;
         }
     }
     const auto files = selectedFiles();
     for(const auto& info : files) {
+        if(volumeForFile(info).has_value()) {
+            continue;
+        }
         if(!Fm::renameFile(info, this)) {
             break;
         }
@@ -1542,6 +1797,12 @@ void DesktopWindow::onFilePropertiesActivated() {
         return;
     }
     auto files = selectedFiles();
+    if(files.size() == 1) {
+        if(const auto vol = volumeForFile(files.front()); vol.has_value()) {
+            showVolumeProperties(*vol, files.front());
+            return;
+        }
+    }
     if(!files.empty()) {
         Fm::FilePropsDialog::showForFiles(std::move(files));
     }
@@ -1771,6 +2032,7 @@ bool DesktopWindow::eventFilter(QObject* watched, QEvent* event) {
                 if(idx.isValid()
                    && sel.size() == 1
                    && sel.constFirst() == idx
+                   && !(proxyModel_ && volumeForFile(proxyModel_->fileInfoFromIndex(idx)).has_value())
                    && delegate_->isPointOnLabel(listView_->visualRect(idx), font(), idx, pt)) {
                     if(labelRenameTimer_) {
                         labelRenameTimer_->stop();
@@ -1852,7 +2114,7 @@ void DesktopWindow::childDragMoveEvent(QDragMoveEvent* e) {
             else if(dropIndex.model()) {
                 const QVariant data = dropIndex.model()->data(dropIndex, Fm::FolderModel::Role::FileInfoRole);
                 const auto info = data.value<std::shared_ptr<const Fm::FileInfo>>();
-                if(info && info->isDir()) {
+                if(info && (info->isDir() || volumeForFile(info).has_value())) {
                     dropRect_ = listView_->rectForIndex(dropIndex);
                 }
             }
@@ -1889,11 +2151,50 @@ void DesktopWindow::childDropEvent(QDropEvent* e) {
                 if(auto file = proxyModel_->fileInfoFromIndex(dropIndex)) {
                     if(!file->isDir()) {
                         if(isTrash) {
-                            const auto paths = selectedFilePaths();
+                            const auto selFiles = selectedFiles();
+                            Fm::FilePathList trashPaths;
+                            QStringList ejectUris;
+                            for(const auto& item : selFiles) {
+                                if(!item) {
+                                    continue;
+                                }
+                                if(const auto draggedVol = volumeForFile(item); draggedVol.has_value()) {
+                                    if(draggedVol->canEject || draggedVol->canUnmount) {
+                                        ejectUris.append(draggedVol->rootUri);
+                                    }
+                                }
+                                else {
+                                    trashPaths.push_back(item->path());
+                                }
+                            }
+                            if(!trashPaths.empty() || !ejectUris.isEmpty()) {
+                                e->accept();
+                                auto* app = static_cast<Application*>(qApp);
+                                if(!trashPaths.empty()) {
+                                    Fm::FileOperation::trashFiles(trashPaths, app->settings().confirmTrash(), this);
+                                }
+                                for(const QString& uri : std::as_const(ejectUris)) {
+                                    app->volumeSource().ejectOrUnmount(uri, this);
+                                }
+                                QTimer::singleShot(0, listView_, [this] {
+                                    dropRect_ = QRect();
+                                    listView_->viewport()->update();
+                                });
+                                return;
+                            }
+                        }
+                        if(const auto vol = volumeForFile(file); vol.has_value()) {
+                            const auto selFiles = selectedFiles();
+                            Fm::FilePathList paths;
+                            paths.reserve(selFiles.size());
+                            for(const auto& item : selFiles) {
+                                if(item && !volumeForFile(item).has_value()) {
+                                    paths.push_back(item->path());
+                                }
+                            }
                             if(!paths.empty()) {
                                 e->accept();
-                                const Settings& s = static_cast<Application*>(qApp)->settings();
-                                Fm::FileOperation::trashFiles(paths, s.confirmTrash(), this);
+                                handleDropOntoVolume(*vol, paths, e->modifiers());
                                 QTimer::singleShot(0, listView_, [this] {
                                     dropRect_ = QRect();
                                     listView_->viewport()->update();
@@ -1982,9 +2283,34 @@ void DesktopWindow::childDropEvent(QDropEvent* e) {
         return;
     }
 
-    // External drag or drop onto folder/Trash.
+    // External drag or drop onto folder/Trash/Volume.
     bool isTrash = false;
     const QModelIndex dropIndex = indexForPos(&isTrash, e->position().toPoint(), cfg);
+    if(dropIndex.isValid() && mimeData->hasUrls()) {
+        if(auto targetFile = proxyModel_->fileInfoFromIndex(dropIndex)) {
+            if(const auto vol = volumeForFile(targetFile); vol.has_value()) {
+                Fm::FilePathList paths;
+                const QString targetShortcutUri = QString::fromUtf8(targetFile->path().uri().get());
+                const QList<QUrl> urls = mimeData->urls();
+                for(const QUrl& url : urls) {
+                    const QString uri = url.toString();
+                    if(!uri.isEmpty() && uri != targetShortcutUri
+                       && !VolumeClassifier::isVolumeShortcutFileName(url.fileName())) {
+                        paths.push_back(Fm::FilePath::fromUri(uri.toUtf8().constData()));
+                    }
+                }
+                if(!paths.empty()) {
+                    e->accept();
+                    handleDropOntoVolume(*vol, paths, e->modifiers());
+                    QTimer::singleShot(0, listView_, [this] {
+                        dropRect_ = QRect();
+                        listView_->viewport()->update();
+                    });
+                    return;
+                }
+            }
+        }
+    }
     if(dropIndex.isValid() && isTrash && mimeData->hasUrls()) {
         Fm::FilePathList paths;
         const QList<QUrl> urls = mimeData->urls();
@@ -2095,6 +2421,11 @@ void DesktopWindow::paintEvent(QPaintEvent* event) {
 void DesktopWindow::showEvent(QShowEvent* event) {
     DesktopView::showEvent(event);
     DesktopSurface::disableBlurBehind(this);
+    refreshNoctaliaWidgets();
+    if(!inputHoleRects_.isEmpty() || hasAppliedInputRegion_) {
+        // Re-apply once QtWayland completes initial layer-surface configure.
+        QTimer::singleShot(0, this, [this] { syncInputRegion(true); });
+    }
 }
 
 QScreen* DesktopWindow::getDesktopScreen() const {

@@ -24,6 +24,12 @@
 #include <KWindowEffects>
 #endif
 
+#ifdef NOCTALIA_DESKTOP_HAS_WAYLAND_INPUT_REGION
+#include <QtGui/qguiapplication_platform.h>
+#include <QtGui/qpa/qplatformwindow_p.h>
+#include <wayland-client.h>
+#endif
+
 namespace NoctaliaDesktop {
 
 namespace {
@@ -115,6 +121,72 @@ void DesktopSurface::disableBlurBehind(QWidget* widget) {
     }
 #else
     Q_UNUSED(widget);
+#endif
+}
+
+bool DesktopSurface::supportsInputRegionPassthrough() {
+#ifdef NOCTALIA_DESKTOP_HAS_WAYLAND_INPUT_REGION
+    return true;
+#else
+    return false;
+#endif
+}
+
+bool DesktopSurface::setInputHoleRects(QWidget* widget, const QVector<QRect>& holeRects) {
+#ifdef NOCTALIA_DESKTOP_HAS_WAYLAND_INPUT_REGION
+    if(!widget || !isWaylandSession()) {
+        return false;
+    }
+    QWindow* win = widget->windowHandle();
+    if(!win) {
+        return false;
+    }
+    auto* wlApp = qGuiApp ? qGuiApp->nativeInterface<QNativeInterface::QWaylandApplication>() : nullptr;
+    auto* wlWin = win->nativeInterface<QNativeInterface::Private::QWaylandWindow>();
+    if(!wlApp || !wlWin) {
+        return false;
+    }
+    wl_compositor* compositor = wlApp->compositor();
+    wl_surface* surface = wlWin->surface();
+    if(!compositor || !surface) {
+        return false;
+    }
+
+    const QRect surfaceRect(QPoint(0, 0), widget->size());
+    QVector<QRect> clippedHoles;
+    if(!surfaceRect.isEmpty()) {
+        clippedHoles.reserve(holeRects.size());
+        for(const QRect& hole : holeRects) {
+            const QRect clipped = hole.intersected(surfaceRect);
+            if(!clipped.isEmpty()) {
+                clippedHoles.push_back(clipped);
+            }
+        }
+    }
+
+    if(clippedHoles.isEmpty()) {
+        // nullptr restores the default full-surface input region per Wayland core spec.
+        wl_surface_set_input_region(surface, nullptr);
+        wl_surface_commit(surface);
+        return true;
+    }
+
+    wl_region* region = wl_compositor_create_region(compositor);
+    if(!region) {
+        return false;
+    }
+    wl_region_add(region, 0, 0, surfaceRect.width(), surfaceRect.height());
+    for(const QRect& hole : clippedHoles) {
+        wl_region_subtract(region, hole.x(), hole.y(), hole.width(), hole.height());
+    }
+    wl_surface_set_input_region(surface, region);
+    wl_region_destroy(region);
+    wl_surface_commit(surface);
+    return true;
+#else
+    Q_UNUSED(widget);
+    Q_UNUSED(holeRects);
+    return false;
 #endif
 }
 

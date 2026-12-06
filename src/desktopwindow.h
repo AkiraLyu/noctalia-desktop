@@ -15,6 +15,7 @@
 #include "launcher.h"
 #include "layoutengine.h"
 #include "thememanager.h"
+#include "volumesource.h"
 
 #include <QColor>
 #include <QHash>
@@ -22,11 +23,13 @@
 #include <QPoint>
 #include <QPointer>
 #include <QRect>
+#include <QSize>
 #include <QString>
 #include <QStringList>
 #include <QVector>
 
 #include <memory>
+#include <optional>
 #include <string>
 #include <unordered_map>
 
@@ -72,6 +75,7 @@ public:
 
     // Extension seam for runtime reserved areas (e.g. Noctalia desktop widgets).
     void setExclusionRects(const QVector<QRect>& rects);
+    void refreshNoctaliaWidgets();
 
     int screenIndex() const { return screenIndex_; }
     QString screenName() const { return screenName_; }
@@ -166,10 +170,14 @@ private:
     void trustOurDesktopShortcut(const std::shared_ptr<const Fm::FileInfo>& file) const;
     bool isManagedShortcut(const std::shared_ptr<const Fm::FileInfo>& file, QString* outMarker = nullptr) const;
     bool isTrashCan(const std::shared_ptr<const Fm::FileInfo>& file) const;
+    std::optional<MountedVolumeInfo> volumeForFile(const std::shared_ptr<const Fm::FileInfo>& file) const;
+    void showVolumeProperties(const MountedVolumeInfo& vol, const std::shared_ptr<const Fm::FileInfo>& fallbackFile);
+    void handleDropOntoVolume(const MountedVolumeInfo& vol, const Fm::FilePathList& paths, Qt::KeyboardModifiers modifiers);
 
     QModelIndex navigateWithKey(int key, Qt::KeyboardModifiers modifiers, const QModelIndex& start = QModelIndex());
     QModelIndex indexForPos(bool* isTrash, const QPoint& pos, const LayoutConfig& layoutCfg) const;
 
+    void syncInputRegion(bool force = false);
     void enforceTransparency();
 
     Fm::ProxyFolderModel* proxyModel_;
@@ -190,6 +198,10 @@ private:
     QString screenName_;
     QString loadedDesktopDir_;
     QVector<QRect> exclusionRects_;
+    QVector<QRect> inputHoleRects_;
+    QVector<QRect> lastAppliedInputHoles_;
+    QSize lastAppliedInputSize_;
+    bool hasAppliedInputRegion_;
 
     std::unordered_map<std::string, QPoint> customItemPos_;
     std::unordered_map<std::string, QPoint> customPosStorage_;

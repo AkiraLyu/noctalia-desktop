@@ -13,6 +13,8 @@
 
 #include "settings.h"
 #include "thememanager.h"
+#include "volumesource.h"
+#include "widgettracker.h"
 
 #include <QApplication>
 #include <QHash>
@@ -88,6 +90,10 @@ public:
     ThemeManager& themeManager() { return themeManager_; }
     const ThemeManager& themeManager() const { return themeManager_; }
     const DesktopTheme& theme() const { return themeManager_.theme(); }
+    WidgetTracker& widgetTracker() { return widgetTracker_; }
+    const WidgetTracker& widgetTracker() const { return widgetTracker_; }
+    VolumeSource& volumeSource() { return volumeSource_; }
+    const VolumeSource& volumeSource() const { return volumeSource_; }
     Fm::LibFmQt& libFm() { return libFm_; }
 
     bool underWayland() const { return underWayland_; }
@@ -101,6 +107,7 @@ public:
     void setDesktopItemsVisible(const QString& screenName, bool visible);
     void toggleDesktopItems(const QString& screenName);
     void cleanUp(const QString& screenName);
+    void setExclusionRects(const QString& screenName, const QString& rectsSpec);
     void reload();
     void openPreferences(const QString& page = QString());
 
@@ -114,6 +121,8 @@ protected Q_SLOTS:
     void onAboutToQuit();
     void onSignalNotified();
     void onThemeChanged(const NoctaliaDesktop::DesktopTheme& theme);
+    void onNoctaliaWidgetsChanged();
+    void onVolumesChanged();
     void onScreenGeometryChanged(const QRect& rect);
     void onAvailableGeometryChanged(const QRect& rect);
     void onScreenAdded(QScreen* newScreen);
@@ -128,6 +137,7 @@ private:
     void registerDBusService();
     void initUserDirsWatch();
     void installSignalHandlers();
+    void syncNoctaliaServices(bool syncVolumes);
     DesktopWindow* createDesktopWindow(QScreen* screen, int fallbackIndex);
     QList<DesktopWindow*> targetWindowsForScreen(const QString& screenName) const;
 
@@ -136,6 +146,8 @@ private:
     Fm::LibFmQt libFm_;
     Settings settings_;
     ThemeManager themeManager_;
+    WidgetTracker widgetTracker_;
+    VolumeSource volumeSource_;
     ProxyStyle* proxyStyle_;
     mutable QHash<QString, QKeySequence> defaultShortcuts_;
     QString profileName_;

@@ -12,6 +12,7 @@
 #define NOCTALIA_DESKTOP_SETTINGS_H
 
 #include "layoutengine.h"
+#include "volumesource.h"
 
 #include <QColor>
 #include <QFont>
@@ -241,6 +242,33 @@ public:
     KeyboardFocusMode keyboardFocusMode() const { return keyboardFocusMode_; }
     void setKeyboardFocusMode(KeyboardFocusMode mode) { keyboardFocusMode_ = mode; }
 
+    bool avoidNoctaliaWidgets() const { return avoidNoctaliaWidgets_; }
+    void setAvoidNoctaliaWidgets(bool avoid) { avoidNoctaliaWidgets_ = avoid; }
+
+    bool passthroughWidgetInput() const { return passthroughWidgetInput_; }
+    void setPassthroughWidgetInput(bool passthrough) { passthroughWidgetInput_ = passthrough; }
+
+    int widgetAvoidancePadding() const { return widgetAvoidancePadding_; }
+    void setWidgetAvoidancePadding(int paddingPx);
+
+    // [Volumes]
+    bool showHardDisks() const { return showHardDisks_; }
+    void setShowHardDisks(bool show) { showHardDisks_ = show; }
+
+    bool showExternalDisks() const { return showExternalDisks_; }
+    void setShowExternalDisks(bool show) { showExternalDisks_ = show; }
+
+    bool showRemovableMedia() const { return showRemovableMedia_; }
+    void setShowRemovableMedia(bool show) { showRemovableMedia_ = show; }
+
+    bool showConnectedServers() const { return showConnectedServers_; }
+    void setShowConnectedServers(bool show) { showConnectedServers_ = show; }
+
+    bool volumesFirst() const { return volumesFirst_; }
+    void setVolumesFirst(bool first) { volumesFirst_ = first; }
+
+    VolumeFilter volumeFilter() const;
+
     // [Thumbnail]
     bool showThumbnails() const { return showThumbnails_; }
     void setShowThumbnails(bool show) { showThumbnails_ = show; }
@@ -337,6 +365,16 @@ private:
     QString layerNamespace_;
     bool respectExclusiveZones_;
     KeyboardFocusMode keyboardFocusMode_;
+    bool avoidNoctaliaWidgets_;
+    bool passthroughWidgetInput_;
+    int widgetAvoidancePadding_;
+
+    // [Volumes]
+    bool showHardDisks_;
+    bool showExternalDisks_;
+    bool showRemovableMedia_;
+    bool showConnectedServers_;
+    bool volumesFirst_;
 
     // [Thumbnail]
     bool showThumbnails_;

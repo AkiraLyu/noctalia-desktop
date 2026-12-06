@@ -13,7 +13,9 @@
 #include "settings.h"
 
 #include <QMargins>
+#include <QRect>
 #include <QString>
+#include <QVector>
 
 class QAbstractScrollArea;
 class QScreen;
@@ -42,6 +44,14 @@ public:
 
     // Explicitly clears compositor blur/contrast hints (e.g. ext_background_effect_v1) on the window.
     static void disableBlurBehind(QWidget* widget);
+
+    // Returns true when built with Wayland client + QtGuiPrivate support for wl_surface input regions.
+    static bool supportsInputRegionPassthrough();
+
+    // Subtracts output/surface-local holeRects from wl_surface's input region so pointer events
+    // pass straight through to underlying interactive surfaces (e.g. Noctalia desktop widgets)
+    // without clipping rendering. An empty holeRects list restores full-surface input.
+    static bool setInputHoleRects(QWidget* widget, const QVector<QRect>& holeRects);
 
     // Initializes wlr-layer-shell properties on a top-level desktop window under Wayland.
     static void configureWaylandLayer(QWidget* widget, const SurfaceConfig& config);

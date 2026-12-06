@@ -36,6 +36,42 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(noctalia_desktop_theme_parser PRIVATE -Wall -Wextra -Wpedantic)
 endif()
 
+add_library(noctalia_desktop_widget_parser STATIC
+    widgetparser.cpp
+)
+
+target_link_libraries(noctalia_desktop_widget_parser
+    PUBLIC
+        Qt6::Core
+)
+
+target_include_directories(noctalia_desktop_widget_parser
+    PUBLIC
+        ${CMAKE_CURRENT_SOURCE_DIR}
+)
+
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(noctalia_desktop_widget_parser PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+
+add_library(noctalia_desktop_volume_classifier STATIC
+    volumeclassifier.cpp
+)
+
+target_link_libraries(noctalia_desktop_volume_classifier
+    PUBLIC
+        Qt6::Core
+)
+
+target_include_directories(noctalia_desktop_volume_classifier
+    PUBLIC
+        ${CMAKE_CURRENT_SOURCE_DIR}
+)
+
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(noctalia_desktop_volume_classifier PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+
 set(NOCTALIA_DESKTOP_SRCS
     main.cpp
     application.cpp
@@ -52,6 +88,10 @@ set(NOCTALIA_DESKTOP_SRCS
     shellbridge.h
     thememanager.cpp
     thememanager.h
+    widgettracker.cpp
+    widgettracker.h
+    volumesource.cpp
+    volumesource.h
     desktopitemdelegate.cpp
     desktopitemdelegate.h
     quicklookdialog.cpp
@@ -97,6 +137,8 @@ target_link_libraries(noctalia-desktop
     PRIVATE
         noctalia_desktop_layout
         noctalia_desktop_theme_parser
+        noctalia_desktop_widget_parser
+        noctalia_desktop_volume_classifier
         Qt6::Widgets
         Qt6::DBus
         LayerShellQtInterface
@@ -106,6 +148,14 @@ target_link_libraries(noctalia-desktop
 if(KF6WindowSystem_FOUND)
     target_compile_definitions(noctalia-desktop PRIVATE NOCTALIA_DESKTOP_HAS_KWINDOWSYSTEM=1)
     target_link_libraries(noctalia-desktop PRIVATE KF6::WindowSystem)
+endif()
+
+if(Qt6GuiPrivate_FOUND AND TARGET PkgConfig::WAYLAND_CLIENT)
+    target_compile_definitions(noctalia-desktop PRIVATE NOCTALIA_DESKTOP_HAS_WAYLAND_INPUT_REGION=1)
+    target_link_libraries(noctalia-desktop PRIVATE Qt6::GuiPrivate PkgConfig::WAYLAND_CLIENT)
+    message(STATUS "Wayland wl_surface input-region passthrough: ENABLED")
+else()
+    message(STATUS "Wayland wl_surface input-region passthrough: DISABLED (Qt6GuiPrivate or wayland-client not found)")
 endif()
 
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")

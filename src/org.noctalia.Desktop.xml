@@ -14,6 +14,10 @@
     <method name="cleanUp">
       <arg name="screenName" type="s" direction="in"/>
     </method>
+    <method name="setExclusionRects">
+      <arg name="screenName" type="s" direction="in"/>
+      <arg name="rectsSpec" type="s" direction="in"/>
+    </method>
     <method name="reload"/>
     <method name="openPreferences">
       <arg name="page" type="s" direction="in"/>

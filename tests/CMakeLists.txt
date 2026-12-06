@@ -19,3 +19,19 @@ target_link_libraries(test_theme
 )
 
 add_test(NAME theme_parser COMMAND test_theme)
+
+add_executable(test_widget_volume
+    test_widget_volume.cpp
+)
+
+target_link_libraries(test_widget_volume
+    PRIVATE
+        noctalia_desktop_widget_parser
+        noctalia_desktop_volume_classifier
+)
+
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(test_widget_volume PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+
+add_test(NAME widget_volume COMMAND test_widget_volume)
