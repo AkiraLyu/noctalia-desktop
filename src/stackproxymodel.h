@@ -55,6 +55,7 @@ public:
     };
 
     using SpecialClassifier = std::function<ItemSpecialFlags(const std::shared_ptr<const Fm::FileInfo>&)>;
+    using VisibilityFilter = std::function<bool(const std::shared_ptr<const Fm::FileInfo>&)>;
 
     explicit DesktopStackProxyModel(QObject* parent = nullptr);
     ~DesktopStackProxyModel() override;
@@ -64,6 +65,8 @@ public:
     QVariant data(const QModelIndex& index, int role = Qt::DisplayRole) const override;
 
     void setSpecialClassifier(SpecialClassifier classifier);
+    void setVisibilityFilter(VisibilityFilter filter);
+    void refreshVisibilityFilter();
 
     bool stacksEnabled() const { return stacksEnabled_; }
     void setStacksEnabled(bool enabled);
@@ -105,6 +108,7 @@ private:
     QIcon previewIconForSourceRow(int sourceRow) const;
 
     SpecialClassifier specialClassifier_;
+    VisibilityFilter visibilityFilter_;
     bool stacksEnabled_;
     StackGroupBy groupBy_;
     bool rebuilding_;

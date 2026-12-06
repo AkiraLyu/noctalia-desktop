@@ -77,6 +77,16 @@
             </property>
            </widget>
           </item>
+          <item row="4" column="0" colspan="2">
+           <widget class="QCheckBox" name="showTagDots">
+            <property name="toolTip">
+             <string>Read user.xdg.tags extended attributes and render up to 3 macOS-style color dots beside filenames.</string>
+            </property>
+            <property name="text">
+             <string>Show macOS color tag dots beside filenames</string>
+            </property>
+           </widget>
+          </item>
          </layout>
         </widget>
        </item>
@@ -336,6 +346,65 @@
             </property>
            </widget>
           </item>
+          <item>
+           <widget class="QCheckBox" name="springLoadedFolders">
+            <property name="toolTip">
+             <string>Hover over a desktop folder or mounted volume while dragging to automatically open it in your external file manager.</string>
+            </property>
+            <property name="text">
+             <string>Spring-loaded folders and volumes while dragging</string>
+            </property>
+           </widget>
+          </item>
+          <item>
+           <layout class="QHBoxLayout" name="springLoadedDelayLayout">
+            <property name="leftMargin">
+             <number>22</number>
+            </property>
+            <item>
+             <widget class="QLabel" name="springLoadedDelayLabel">
+              <property name="text">
+               <string>Hover delay:</string>
+              </property>
+             </widget>
+            </item>
+            <item>
+             <widget class="QSpinBox" name="springLoadedDelay">
+              <property name="toolTip">
+               <string>Time to hover over a folder or volume before it opens automatically.</string>
+              </property>
+              <property name="suffix">
+               <string> ms</string>
+              </property>
+              <property name="minimum">
+               <number>250</number>
+              </property>
+              <property name="maximum">
+               <number>2500</number>
+              </property>
+              <property name="singleStep">
+               <number>50</number>
+              </property>
+              <property name="value">
+               <number>800</number>
+              </property>
+             </widget>
+            </item>
+            <item>
+             <spacer name="springLoadedDelaySpacer">
+              <property name="orientation">
+               <enum>Qt::Horizontal</enum>
+              </property>
+              <property name="sizeHint" stdset="0">
+               <size>
+                <width>20</width>
+                <height>10</height>
+               </size>
+              </property>
+             </spacer>
+            </item>
+           </layout>
+          </item>
          </layout>
         </widget>
        </item>
@@ -439,6 +508,20 @@
            <widget class="QComboBox" name="stackGroupBy">
             <property name="toolTip">
              <string>Choose how desktop files are grouped when Use Desktop Stacks is enabled.</string>
+            </property>
+           </widget>
+          </item>
+          <item row="5" column="0">
+           <widget class="QLabel" name="multiScreenModeLabel">
+            <property name="text">
+             <string>Multi-display mode:</string>
+            </property>
+           </widget>
+          </item>
+          <item row="5" column="1">
+           <widget class="QComboBox" name="multiScreenMode">
+            <property name="toolTip">
+             <string>Independent assigns each file to one display (disconnected displays fall back to primary without erasing saved ownership).</string>
             </property>
            </widget>
           </item>

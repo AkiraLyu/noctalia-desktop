@@ -29,6 +29,13 @@
       <arg name="screenName" type="s" direction="in"/>
       <arg name="rectsSpec" type="s" direction="in"/>
     </method>
+    <method name="setMultiScreenMode">
+      <arg name="mode" type="s" direction="in"/>
+    </method>
+    <method name="moveItemsToScreen">
+      <arg name="fileNames" type="as" direction="in"/>
+      <arg name="screenName" type="s" direction="in"/>
+    </method>
     <method name="reload"/>
     <method name="openPreferences">
       <arg name="page" type="s" direction="in"/>

@@ -1,0 +1,243 @@
+/*
+ * Copyright (C) 2026  Noctalia Desktop contributors
+ *
+ * This program is free software; you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ */
+
+#include "phase5core.h"
+
+#include <QDir>
+#include <QFile>
+#include <QTemporaryDir>
+
+#include <cerrno>
+#include <cstdlib>
+#include <cstring>
+#include <iostream>
+
+using namespace NoctaliaDesktop;
+
+namespace {
+
+int g_failures = 0;
+
+void check(bool cond, const char* expr, int line) {
+    if(!cond) {
+        std::cerr << "FAIL line " << line << ": " << expr << '\n';
+        ++g_failures;
+    }
+}
+
+#define CHECK(expr) check((expr), #expr, __LINE__)
+
+void testPolicyStringRoundTrip() {
+    CHECK(ScreenAssignmentResolver::policyToString(MultiScreenPolicy::Independent) == QLatin1String("independent"));
+    CHECK(ScreenAssignmentResolver::policyToString(MultiScreenPolicy::PrimaryOnly) == QLatin1String("primary-only"));
+    CHECK(ScreenAssignmentResolver::policyToString(MultiScreenPolicy::Mirror) == QLatin1String("mirror"));
+
+    CHECK(ScreenAssignmentResolver::policyFromString(QStringLiteral("independent")) == MultiScreenPolicy::Independent);
+    CHECK(ScreenAssignmentResolver::policyFromString(QStringLiteral("primary-only")) == MultiScreenPolicy::PrimaryOnly);
+    CHECK(ScreenAssignmentResolver::policyFromString(QStringLiteral("PRIMARY")) == MultiScreenPolicy::PrimaryOnly);
+    CHECK(ScreenAssignmentResolver::policyFromString(QStringLiteral("mirror")) == MultiScreenPolicy::Mirror);
+    CHECK(ScreenAssignmentResolver::policyFromString(QStringLiteral("clone")) == MultiScreenPolicy::Mirror);
+    CHECK(ScreenAssignmentResolver::policyFromString(QStringLiteral("all")) == MultiScreenPolicy::Mirror);
+    CHECK(ScreenAssignmentResolver::policyFromString(QStringLiteral("unknown")) == MultiScreenPolicy::Independent);
+}
+
+void testMultiScreenVisibility() {
+    const QStringList dual = {QStringLiteral("eDP-1"), QStringLiteral("HDMI-A-1")};
+    const QStringList single = {QStringLiteral("eDP-1")};
+    const QHash<QString, QString> assignments = {
+        {QStringLiteral("secondary.txt"), QStringLiteral("HDMI-A-1")},
+        {QStringLiteral("docked.pdf"), QStringLiteral("DP-2")},
+        {QStringLiteral("primary.png"), QStringLiteral("eDP-1")},
+    };
+
+    // Single screen: every policy exposes all files.
+    CHECK(ScreenAssignmentResolver::isFileVisibleOnScreen(
+        QStringLiteral("secondary.txt"), QStringLiteral("eDP-1"), QStringLiteral("eDP-1"),
+        single, MultiScreenPolicy::Independent, assignments));
+    CHECK(ScreenAssignmentResolver::isFileVisibleOnScreen(
+        QStringLiteral("secondary.txt"), QStringLiteral("eDP-1"), QStringLiteral("eDP-1"),
+        single, MultiScreenPolicy::PrimaryOnly, assignments));
+
+    // Mirror: every display sees every file regardless of saved assignment.
+    CHECK(ScreenAssignmentResolver::isFileVisibleOnScreen(
+        QStringLiteral("secondary.txt"), QStringLiteral("eDP-1"), QStringLiteral("eDP-1"),
+        dual, MultiScreenPolicy::Mirror, assignments));
+    CHECK(ScreenAssignmentResolver::isFileVisibleOnScreen(
+        QStringLiteral("primary.png"), QStringLiteral("HDMI-A-1"), QStringLiteral("eDP-1"),
+        dual, MultiScreenPolicy::Mirror, assignments));
+
+    // PrimaryOnly: only primary shows files; secondary stays clean.
+    CHECK(ScreenAssignmentResolver::isFileVisibleOnScreen(
+        QStringLiteral("secondary.txt"), QStringLiteral("eDP-1"), QStringLiteral("eDP-1"),
+        dual, MultiScreenPolicy::PrimaryOnly, assignments));
+    CHECK(!ScreenAssignmentResolver::isFileVisibleOnScreen(
+        QStringLiteral("secondary.txt"), QStringLiteral("HDMI-A-1"), QStringLiteral("eDP-1"),
+        dual, MultiScreenPolicy::PrimaryOnly, assignments));
+
+    // Independent: exclusive per-display ownership.
+    CHECK(ScreenAssignmentResolver::isFileVisibleOnScreen(
+        QStringLiteral("secondary.txt"), QStringLiteral("HDMI-A-1"), QStringLiteral("eDP-1"),
+        dual, MultiScreenPolicy::Independent, assignments));
+    CHECK(!ScreenAssignmentResolver::isFileVisibleOnScreen(
+        QStringLiteral("secondary.txt"), QStringLiteral("eDP-1"), QStringLiteral("eDP-1"),
+        dual, MultiScreenPolicy::Independent, assignments));
+
+    // Unassigned files belong on primary.
+    CHECK(ScreenAssignmentResolver::isFileVisibleOnScreen(
+        QStringLiteral("unassigned.md"), QStringLiteral("eDP-1"), QStringLiteral("eDP-1"),
+        dual, MultiScreenPolicy::Independent, assignments));
+    CHECK(!ScreenAssignmentResolver::isFileVisibleOnScreen(
+        QStringLiteral("unassigned.md"), QStringLiteral("HDMI-A-1"), QStringLiteral("eDP-1"),
+        dual, MultiScreenPolicy::Independent, assignments));
+
+    // Temporarily disconnected monitor (DP-2) falls back to primary without erasing assignment.
+    CHECK(ScreenAssignmentResolver::isFileVisibleOnScreen(
+        QStringLiteral("docked.pdf"), QStringLiteral("eDP-1"), QStringLiteral("eDP-1"),
+        dual, MultiScreenPolicy::Independent, assignments));
+    CHECK(!ScreenAssignmentResolver::isFileVisibleOnScreen(
+        QStringLiteral("docked.pdf"), QStringLiteral("HDMI-A-1"), QStringLiteral("eDP-1"),
+        dual, MultiScreenPolicy::Independent, assignments));
+
+    // Reconnecting DP-2 restores ownership to DP-2 and hides it from primary.
+    const QStringList triple = {QStringLiteral("eDP-1"), QStringLiteral("HDMI-A-1"), QStringLiteral("DP-2")};
+    CHECK(!ScreenAssignmentResolver::isFileVisibleOnScreen(
+        QStringLiteral("docked.pdf"), QStringLiteral("eDP-1"), QStringLiteral("eDP-1"),
+        triple, MultiScreenPolicy::Independent, assignments));
+    CHECK(ScreenAssignmentResolver::isFileVisibleOnScreen(
+        QStringLiteral("docked.pdf"), QStringLiteral("DP-2"), QStringLiteral("eDP-1"),
+        triple, MultiScreenPolicy::Independent, assignments));
+
+    // Invalid primary name falls back to first connected screen.
+    CHECK(ScreenAssignmentResolver::isFileVisibleOnScreen(
+        QStringLiteral("unassigned.md"), QStringLiteral("eDP-1"), QStringLiteral("MISSING-0"),
+        dual, MultiScreenPolicy::Independent, assignments));
+    CHECK(!ScreenAssignmentResolver::isFileVisibleOnScreen(
+        QStringLiteral("unassigned.md"), QStringLiteral("HDMI-A-1"), QStringLiteral("MISSING-0"),
+        dual, MultiScreenPolicy::Independent, assignments));
+}
+
+void testUniqueFolderName() {
+    CHECK(ScreenAssignmentResolver::uniqueFolderName(
+              QStringLiteral("New Folder With Items"), {})
+          == QLatin1String("New Folder With Items"));
+
+    CHECK(ScreenAssignmentResolver::uniqueFolderName(
+              QStringLiteral("New Folder With Items"),
+              {QStringLiteral("New Folder With Items")})
+          == QLatin1String("New Folder With Items 2"));
+
+    CHECK(ScreenAssignmentResolver::uniqueFolderName(
+              QStringLiteral("New Folder With Items"),
+              {QStringLiteral("New Folder With Items"),
+               QStringLiteral("New Folder With Items 2"),
+               QStringLiteral("New Folder With Items 3")})
+          == QLatin1String("New Folder With Items 4"));
+
+    // Blank base name falls back cleanly.
+    CHECK(ScreenAssignmentResolver::uniqueFolderName(QStringLiteral("   "), {})
+          == QLatin1String("New Folder With Items"));
+}
+
+void testColorTagHelpers() {
+    const auto& presets = FileTagUtils::presetColorTags();
+    CHECK(presets.size() == 7);
+
+    QString canonical;
+    CHECK(FileTagUtils::isPresetColorTag(QStringLiteral("red"), &canonical) && canonical == QLatin1String("Red"));
+    CHECK(FileTagUtils::isPresetColorTag(QStringLiteral("grey"), &canonical) && canonical == QLatin1String("Gray"));
+    CHECK(FileTagUtils::isPresetColorTag(QStringLiteral("蓝色"), &canonical) && canonical == QLatin1String("Blue"));
+    CHECK(FileTagUtils::isPresetColorTag(QStringLiteral("紫色"), &canonical) && canonical == QLatin1String("Purple"));
+    CHECK(!FileTagUtils::isPresetColorTag(QStringLiteral("Work")));
+
+    // Parse deduplicates color aliases and preserves custom tags.
+    const QStringList parsed = FileTagUtils::parseTags(QStringLiteral(" Work , red , 红色 , Blue , Green , Yellow , Invoice "));
+    CHECK(parsed.size() == 6);
+    CHECK(FileTagUtils::containsTag(parsed, QStringLiteral("Red")));
+    CHECK(FileTagUtils::containsTag(parsed, QStringLiteral("work")));
+
+    // Extract at most 3 deduplicated color tags in order.
+    const auto dots = FileTagUtils::extractColorTags(parsed, 3);
+    CHECK(dots.size() == 3);
+    CHECK(dots[0].id == QLatin1String("Red"));
+    CHECK(dots[1].id == QLatin1String("Blue"));
+    CHECK(dots[2].id == QLatin1String("Green"));
+
+    // setTagPresent deduplicates existing duplicate aliases and canonicalizes name.
+    const QStringList withDupes = {QStringLiteral("红色"), QStringLiteral("red"), QStringLiteral("ProjectA")};
+    const QStringList ensured = FileTagUtils::setTagPresent(withDupes, QStringLiteral("Red"), true);
+    CHECK(ensured == QStringList({QStringLiteral("Red"), QStringLiteral("ProjectA")}));
+
+    // toggleTag removes matching color alias while keeping custom tags.
+    const QStringList toggledOff = FileTagUtils::toggleTag(ensured, QStringLiteral("red"));
+    CHECK(toggledOff == QStringList({QStringLiteral("ProjectA")}));
+
+    const QStringList toggledOn = FileTagUtils::toggleTag(toggledOff, QStringLiteral("Orange"));
+    CHECK(toggledOn == QStringList({QStringLiteral("ProjectA"), QStringLiteral("Orange")}));
+
+    // clearColorTags keeps non-color custom tags intact.
+    const QStringList mixed = {QStringLiteral("Red"), QStringLiteral("Client"), QStringLiteral("黄色"), QStringLiteral("Urgent")};
+    CHECK(FileTagUtils::clearColorTags(mixed) == QStringList({QStringLiteral("Client"), QStringLiteral("Urgent")}));
+}
+
+void testNativeXattrRoundTrip() {
+    QTemporaryDir tempDir;
+    CHECK(tempDir.isValid());
+    if(!tempDir.isValid()) {
+        return;
+    }
+    const QString filePath = tempDir.filePath(QStringLiteral("tagged-sample.txt"));
+    QFile f(filePath);
+    CHECK(f.open(QIODevice::WriteOnly));
+    f.write("hello noctalia\n");
+    f.close();
+
+    QString err;
+    const QStringList initial = {QStringLiteral("Red"), QStringLiteral("Blue"), QStringLiteral("DesignNote")};
+    if(!FileTagUtils::writeNativeTags(filePath, initial, &err)) {
+        // Gracefully skip on filesystems that disallow user.* xattrs (e.g. certain tmpfs configs).
+        const QString notSupp = QString::fromLocal8Bit(std::strerror(EOPNOTSUPP));
+        if(err == notSupp) {
+            std::cout << "SKIP native xattr round-trip: " << err.toStdString() << '\n';
+            return;
+        }
+        std::cerr << "FAIL writeNativeTags: " << err.toStdString() << '\n';
+        ++g_failures;
+        return;
+    }
+
+    const QStringList readBack = FileTagUtils::readNativeTags(filePath);
+    CHECK(readBack == initial);
+
+    // Clear color tags -> custom tag persists.
+    const QStringList remaining = FileTagUtils::clearColorTags(readBack);
+    CHECK(FileTagUtils::writeNativeTags(filePath, remaining, &err));
+    CHECK(FileTagUtils::readNativeTags(filePath) == QStringList({QStringLiteral("DesignNote")}));
+
+    // Writing empty list removes the xattr cleanly, and repeating succeeds (ENODATA ignored).
+    CHECK(FileTagUtils::writeNativeTags(filePath, {}, &err));
+    CHECK(FileTagUtils::readNativeTags(filePath).isEmpty());
+    CHECK(FileTagUtils::writeNativeTags(filePath, {}, &err));
+}
+
+} // namespace
+
+int main() {
+    testPolicyStringRoundTrip();
+    testMultiScreenVisibility();
+    testUniqueFolderName();
+    testColorTagHelpers();
+    testNativeXattrRoundTrip();
+
+    if(g_failures > 0) {
+        std::cerr << g_failures << " test failure(s)\n";
+        return EXIT_FAILURE;
+    }
+    std::cout << "All Phase 5 tests passed.\n";
+    return EXIT_SUCCESS;
+}

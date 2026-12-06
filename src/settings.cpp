@@ -117,6 +117,8 @@ Settings::Settings()
       selectNewFiles_(false),
       returnKeyRenames_(true),
       clickLabelToRename_(true),
+      springLoadedFolders_(true),
+      springLoadedDelayMs_(800),
       screenNames_(),
       desktopFont_(),
       desktopFgColor_(Qt::white),
@@ -130,6 +132,8 @@ Settings::Settings()
       labelHaloStrength_(100),
       showUntrustedBadge_(false),
       showSymlinkBadge_(true),
+      showTagDots_(true),
+      multiScreenPolicy_(MultiScreenPolicy::Independent),
       desktopIconSize_(64),
       desktopShortcuts_(),
       desktopShowHidden_(false),
@@ -244,6 +248,8 @@ bool Settings::loadFile(const QString& filePath) {
     selectNewFiles_ = s.value(QStringLiteral("SelectNewFiles"), false).toBool();
     returnKeyRenames_ = s.value(QStringLiteral("ReturnKeyRenames"), true).toBool();
     clickLabelToRename_ = s.value(QStringLiteral("ClickLabelToRename"), true).toBool();
+    springLoadedFolders_ = s.value(QStringLiteral("SpringLoadedFolders"), true).toBool();
+    setSpringLoadedDelayMs(s.value(QStringLiteral("SpringLoadedDelayMs"), 800).toInt());
     s.endGroup();
 
     s.beginGroup(QStringLiteral("Desktop"));
@@ -265,6 +271,9 @@ bool Settings::loadFile(const QString& filePath) {
     setLabelHaloStrength(s.value(QStringLiteral("LabelHaloStrength"), 100).toInt());
     showUntrustedBadge_ = s.value(QStringLiteral("ShowUntrustedBadge"), false).toBool();
     showSymlinkBadge_ = s.value(QStringLiteral("ShowSymlinkBadge"), true).toBool();
+    showTagDots_ = s.value(QStringLiteral("ShowTagDots"), true).toBool();
+    multiScreenPolicy_ = ScreenAssignmentResolver::policyFromString(
+        s.value(QStringLiteral("MultiScreenMode"), QStringLiteral("independent")).toString());
     if(s.contains(QStringLiteral("Font"))) {
         desktopFont_.fromString(s.value(QStringLiteral("Font")).toString());
     }
@@ -377,6 +386,8 @@ bool Settings::saveFile(const QString& filePath) const {
     s.setValue(QStringLiteral("SelectNewFiles"), selectNewFiles_);
     s.setValue(QStringLiteral("ReturnKeyRenames"), returnKeyRenames_);
     s.setValue(QStringLiteral("ClickLabelToRename"), clickLabelToRename_);
+    s.setValue(QStringLiteral("SpringLoadedFolders"), springLoadedFolders_);
+    s.setValue(QStringLiteral("SpringLoadedDelayMs"), springLoadedDelayMs_);
     s.endGroup();
 
     s.beginGroup(QStringLiteral("Desktop"));
@@ -394,6 +405,8 @@ bool Settings::saveFile(const QString& filePath) const {
     s.setValue(QStringLiteral("LabelHaloStrength"), labelHaloStrength_);
     s.setValue(QStringLiteral("ShowUntrustedBadge"), showUntrustedBadge_);
     s.setValue(QStringLiteral("ShowSymlinkBadge"), showSymlinkBadge_);
+    s.setValue(QStringLiteral("ShowTagDots"), showTagDots_);
+    s.setValue(QStringLiteral("MultiScreenMode"), ScreenAssignmentResolver::policyToString(multiScreenPolicy_));
     s.setValue(QStringLiteral("Font"), desktopFont_.toString());
     s.setValue(QStringLiteral("DesktopIconSize"), desktopIconSize_);
     s.setValue(QStringLiteral("DesktopShortcuts"), desktopShortcuts_);
@@ -487,6 +500,10 @@ void Settings::setLabelHaloRadius(int radiusPx) {
 
 void Settings::setLabelHaloStrength(int strengthPercent) {
     labelHaloStrength_ = std::clamp(strengthPercent, 0, 200);
+}
+
+void Settings::setSpringLoadedDelayMs(int delayMs) {
+    springLoadedDelayMs_ = std::clamp(delayMs, 250, 2500);
 }
 
 bool Settings::desktopHideItems(const QString& screenName) const {

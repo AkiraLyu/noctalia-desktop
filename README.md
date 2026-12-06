@@ -40,6 +40,7 @@ cmake --install build --prefix /usr/local
 | `--stacks` / `--no-stacks` / `--toggle-stacks` | 启用、关闭或切换 macOS 风格桌面文件叠放（Stacks） |
 | `--stack-group-by <MODE>` | 设置叠放分组方式（`kind`、`date-modified`、`date-created`、`tags`） |
 | `--set-exclusion-rects <SPEC>` | 按 `x,y,w,h;...` 覆盖运行时避让与穿透矩形，传入空字符串可清除，可配合 `--screen <OUTPUT>` 使用 |
+| `--multi-screen-mode <MODE>` | 设置多屏图标归属策略（`independent`、`primary-only`、`mirror`） |
 | `--reload` | 重新读取磁盘配置文件并刷新桌面窗口 |
 | `--preferences [--page <general\|layout\|advanced>]` | 打开桌面偏好设置窗口（兼容 `--desktop-pref=<PAGE>`） |
 | `--desktop-off` | 关闭桌面图标层 |
@@ -48,7 +49,7 @@ cmake --install build --prefix /usr/local
 
 ## 配置、快捷键与主题联动
 
-配置文件位于 `$XDG_CONFIG_HOME/noctalia-desktop/<profile>/settings.conf`，各输出图标坐标保存于同目录的 `desktop-items-<output>.conf`。程序注册独立会话总线服务 `org.noctalia.Desktop`（对象路径 `/Desktop`），不占用 `org.pcmanfm.PCManFM` 或 `org.freedesktop.FileManager1`，可与系统已安装的 `pcmanfm-qt` 并行共存。
+配置文件位于 `$XDG_CONFIG_HOME/noctalia-desktop/<profile>/settings.conf`，各输出图标坐标保存于同目录的 `desktop-items-<output>.conf`，独立多屏归属映射保存于 `screen-assignments.conf`。程序注册独立会话总线服务 `org.noctalia.Desktop`（对象路径 `/Desktop`），不占用 `org.pcmanfm.PCManFM` 或 `org.freedesktop.FileManager1`，可与系统已安装的 `pcmanfm-qt` 并行共存。
 
 默认桌面交互对齐 macOS Finder 习惯：按 `Return` / `Enter` 或延迟单击已选中项的文件名标签触发内联重命名（自动选中不含扩展名的文件名主干），按 `Ctrl+O` 或双击打开项目，按 `Ctrl+I` / `Alt+Return` 查看属性，按 `Space` 切换快速预览（优先调用 `QuickLookCommand`、其次自动探测 `sushi` / `gloobus-preview`，缺失时使用内置轻量图片/文本/元数据预览窗）。桌面文件名默认启用 `Medium` 字重与 `[Desktop] LabelBackdrop=scrim` 自适应半透明对比度胶囊（另支持跟随 Noctalia 暗亮模式的 `theme-pill` 磨砂胶囊与无边框 360° 柔和模糊光晕 `halo`，其中 `halo` 支持按 `LabelHaloRadius` `1–10 px`、`LabelHaloStrength` `0–200 %` 及 `ShadowColor` 颜色与透明度调节），并为小尺寸图标保留足够标签宽度，保证在纯白、纯黑与高反差壁纸下清晰可读。上述行为与 `!` 未信任角标显示均可在偏好设置中调整。
 
@@ -77,6 +78,14 @@ Noctalia 桌面小组件同样运行在 `bottom` 层，命名空间为 `noctalia
 程序通过 GIO `GVolumeMonitor` 监听 `mount-added`、`mount-changed` 与 `mount-removed` 信号，仅镜像已经挂载的卷，不自动挂载设备，也不弹出自动运行对话框。配置项位于 `[Volumes]` 分节，默认显示外置磁盘（`ShowExternalDisks=true`）、可移动介质（`ShowRemovableMedia=true`）与已连接服务器（`ShowConnectedServers=true`），默认隐藏非系统内置分区（`ShowHardDisks=false`），并自动过滤根分区、系统目录与 `trash`/`computer`/`network` 等虚拟协议。
 
 每个可见挂载卷会以确定性文件名 `noctalia-vol-<sha1_12>.desktop` 写入 `XDG_DESKTOP_DIR`（带有 `X-Noctalia-Desktop-Volume` 标记键且仅在内容变化时原子更新）。启用 `VolumesFirst=true` 时，挂载卷图标会优先排列在常规文件与文件夹之前。右键挂载卷提供打开、在终端中打开、快速预览、固定位置、异步推出或卸载与查看挂载点属性；将文件拖放到挂载卷图标上默认复制文件（按住 `Shift` 改为移动），将可卸载卷拖放到回收站图标上会触发推出或卸载。程序在卸载卷或正常退出前保留挂载卷的自定义坐标，退出时仅清理带有自身标记键的托管文件，保留用户自建的 `.desktop` 文件。
+
+## 多屏策略与高级文件体验
+
+`[Desktop]` 分节的 `MultiScreenMode` 支持三种多屏图标归属策略，默认为 `independent`（各文件归属于单个输出并持久化至 `screen-assignments.conf`；未分配文件及已断开输出上的文件会临时显示在主屏上，同时保留原有归属记录，待该输出重新连接后自动恢复），另支持 `primary-only`（仅主屏显示图标，副屏保持透明透传表面与右键菜单）与 `mirror`（所有已连接输出镜像显示全部文件）。开启多屏且处于 `independent` 模式时，可将图标直接跨 `DesktopWindow` 拖拽到另一台显示器以迁移归属与落点（`free` 模式会保留多选图标的相对偏移并抬升叠放层序），也可在右键菜单的 `Move to Display` 子菜单中指定目标输出，或通过命令行 `--multi-screen-mode` 与 DBus 方法 `setMultiScreenMode(mode)`、`moveItemsToScreen(fileNames, screenName)` 动态控制；在开启桌面叠放时，各屏幕仅对归属于本屏的可见文件分组。
+
+选中一个或多个常规本地文件或文件夹后，按 `Ctrl+Shift+N` 或右键选择 `New Folder with Selection` 会在 `XDG_DESKTOP_DIR` 中创建不重名目录（保留主选中项的网格或自由位置及当前屏幕归属），调用 `Fm::FileOperation::moveFiles` 移入所选项目，并在新目录完成布局后自动选中并进入内联重命名。拖动文件悬停在桌面文件夹或已挂载卷图标上达到 `[Behavior] SpringLoadedDelayMs`（默认 `800 ms`，范围 `250–2500 ms`，由 `SpringLoadedFolders=true` 控制）时，目标图标会在触发前显示脉冲高亮环，并通过外部默认文件管理器打开该目录或卷；单次悬停仅触发一次，移离目标、放下文件、隐藏窗口或退出时立即取消计时器。
+
+文件颜色标签遵循 Linux `user.xdg.tags` 扩展属性标准，与桌面叠放的 `StackGroupBy=tags` 及 KDE Dolphin / Baloo 互通。预设提供 7 种 macOS Finder 颜色（`Red`、`Orange`、`Yellow`、`Green`、`Blue`、`Purple`、`Gray`，读取时兼容中文颜色名与 `grey` 别名），并以逗号分隔的英文规范名与用户自定义标签共存。右键菜单 `Tags` 子菜单支持勾选或取消预设颜色、`Edit Custom Tags...` 编辑全部标签及 `Clear Color Tags` 仅清除颜色标签；当 `[Desktop] ShowTagDots=true` 时，图标文件名首行左侧会内联绘制最多 3 个带描边的叠放彩色圆点，并随标签修改立即刷新缓存与 `Tags` 叠放分组。若目标文件系统不支持扩展属性，程序会弹出提示说明原因。
 
 ## 许可证
 

@@ -12,6 +12,7 @@
 
 #include "application.h"
 #include "layoutengine.h"
+#include "phase5core.h"
 #include "settings.h"
 #include "shellbridge.h"
 #include "stackmodel.h"
@@ -76,6 +77,7 @@ DesktopPreferencesDialog::DesktopPreferencesDialog(QWidget* parent, Qt::WindowFl
     ui_.maxLabelLines->setValue(settings.maxLabelLines());
     ui_.showSymlinkBadge->setChecked(settings.showSymlinkBadge());
     ui_.showUntrustedBadge->setChecked(settings.showUntrustedBadge());
+    ui_.showTagDots->setChecked(settings.showTagDots());
 
     ui_.font->setFont(settings.desktopFont());
     ui_.textColor->setColor(settings.desktopFgColor());
@@ -116,6 +118,14 @@ DesktopPreferencesDialog::DesktopPreferencesDialog(QWidget* parent, Qt::WindowFl
     ui_.singleClick->setChecked(settings.singleClick());
     ui_.returnKeyRenames->setChecked(settings.returnKeyRenames());
     ui_.clickLabelToRename->setChecked(settings.clickLabelToRename());
+    ui_.springLoadedFolders->setChecked(settings.springLoadedFolders());
+    ui_.springLoadedDelay->setValue(settings.springLoadedDelayMs());
+    ui_.springLoadedDelayLabel->setEnabled(settings.springLoadedFolders());
+    ui_.springLoadedDelay->setEnabled(settings.springLoadedFolders());
+    connect(ui_.springLoadedFolders, &QCheckBox::toggled, this, [this](bool enabled) {
+        ui_.springLoadedDelayLabel->setEnabled(enabled);
+        ui_.springLoadedDelay->setEnabled(enabled);
+    });
 
     const bool hasNoctalia = NoctaliaBridge::isAvailable();
     ui_.openNoctaliaWallpaper->setEnabled(hasNoctalia);
@@ -148,6 +158,18 @@ DesktopPreferencesDialog::DesktopPreferencesDialog(QWidget* parent, Qt::WindowFl
         onArrangeModeChanged(ui_.arrangeMode->currentIndex());
     });
     onArrangeModeChanged(ui_.arrangeMode->currentIndex());
+
+    ui_.multiScreenMode->addItem(
+        tr("Independent per display (recommended)"),
+        static_cast<int>(MultiScreenPolicy::Independent));
+    ui_.multiScreenMode->addItem(
+        tr("Primary display only"),
+        static_cast<int>(MultiScreenPolicy::PrimaryOnly));
+    ui_.multiScreenMode->addItem(
+        tr("Mirror on all displays"),
+        static_cast<int>(MultiScreenPolicy::Mirror));
+    const int multiIdx = ui_.multiScreenMode->findData(static_cast<int>(settings.multiScreenPolicy()));
+    ui_.multiScreenMode->setCurrentIndex(multiIdx >= 0 ? multiIdx : 0);
 
     ui_.hMargin->setValue(settings.desktopCellMargins().width());
     ui_.vMargin->setValue(settings.desktopCellMargins().height());
@@ -200,7 +222,7 @@ DesktopPreferencesDialog::DesktopPreferencesDialog(QWidget* parent, Qt::WindowFl
     ui_.showNoctaliaMenuActions->setChecked(settings.showNoctaliaMenuActions());
 
     // Allow long combo box descriptions to shrink cleanly when narrowing the dialog.
-    for(QComboBox* box : {ui_.labelBackdrop, ui_.layoutAnchor, ui_.arrangeMode, ui_.stackGroupBy, ui_.surfaceLayer, ui_.keyboardFocus}) {
+    for(QComboBox* box : {ui_.labelBackdrop, ui_.layoutAnchor, ui_.arrangeMode, ui_.stackGroupBy, ui_.multiScreenMode, ui_.surfaceLayer, ui_.keyboardFocus}) {
         box->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
         box->setMinimumContentsLength(16);
     }
@@ -459,6 +481,7 @@ void DesktopPreferencesDialog::applySettings() {
     settings.setMaxLabelLines(ui_.maxLabelLines->value());
     settings.setShowSymlinkBadge(ui_.showSymlinkBadge->isChecked());
     settings.setShowUntrustedBadge(ui_.showUntrustedBadge->isChecked());
+    settings.setShowTagDots(ui_.showTagDots->isChecked());
     settings.setDesktopFont(ui_.font->font());
     settings.setDesktopFgColor(ui_.textColor->color());
     settings.setDesktopShadowColor(ui_.shadowColor->color());
@@ -472,12 +495,15 @@ void DesktopPreferencesDialog::applySettings() {
     settings.setSingleClick(ui_.singleClick->isChecked());
     settings.setReturnKeyRenames(ui_.returnKeyRenames->isChecked());
     settings.setClickLabelToRename(ui_.clickLabelToRename->isChecked());
+    settings.setSpringLoadedFolders(ui_.springLoadedFolders->isChecked());
+    settings.setSpringLoadedDelayMs(ui_.springLoadedDelay->value());
 
     settings.setLayoutAnchor(static_cast<LayoutAnchor>(ui_.layoutAnchor->currentData().toInt()));
     settings.setArrangeMode(static_cast<ArrangeMode>(ui_.arrangeMode->currentData().toInt()));
     settings.setAllSticky(ui_.allSticky->isChecked());
     settings.setUseStacks(ui_.useStacks->isChecked());
     settings.setStackGroupBy(static_cast<StackGroupBy>(ui_.stackGroupBy->currentData().toInt()));
+    settings.setMultiScreenPolicy(static_cast<MultiScreenPolicy>(ui_.multiScreenMode->currentData().toInt()));
     settings.setDesktopCellMargins(QSize(ui_.hMargin->value(), ui_.vMargin->value()));
     settings.setWorkAreaMargins(QMargins(
         ui_.leftMargin->value(),

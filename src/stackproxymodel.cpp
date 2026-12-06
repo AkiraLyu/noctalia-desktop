@@ -28,6 +28,7 @@ constexpr int kMaxStackPreviewIcons = 3;
 DesktopStackProxyModel::DesktopStackProxyModel(QObject* parent)
     : Fm::ProxyFolderModel(parent),
       specialClassifier_(),
+      visibilityFilter_(),
       stacksEnabled_(false),
       groupBy_(StackGroupBy::Kind),
       rebuilding_(false),
@@ -82,6 +83,15 @@ void DesktopStackProxyModel::setSpecialClassifier(SpecialClassifier classifier) 
     if(stacksEnabled_) {
         rebuildStacks();
     }
+}
+
+void DesktopStackProxyModel::setVisibilityFilter(VisibilityFilter filter) {
+    visibilityFilter_ = std::move(filter);
+    refreshVisibilityFilter();
+}
+
+void DesktopStackProxyModel::refreshVisibilityFilter() {
+    rebuildStacks();
 }
 
 void DesktopStackProxyModel::setStacksEnabled(bool enabled) {
@@ -305,6 +315,9 @@ void DesktopStackProxyModel::rebuildStacks() {
             if(!info) {
                 continue;
             }
+            if(visibilityFilter_ && !visibilityFilter_(info)) {
+                continue;
+            }
             sourceRowByFile_.insert(QString::fromStdString(info->name()), r);
             visibleRows.push_back(SourceRowEntry{r, idx, std::move(info)});
         }
@@ -436,7 +449,8 @@ bool DesktopStackProxyModel::filterAcceptsRow(int sourceRow, const QModelIndex& 
     if(!Fm::ProxyFolderModel::filterAcceptsRow(sourceRow, sourceParent)) {
         return false;
     }
-    if(!stacksEnabled_ || hiddenMemberFiles_.isEmpty()) {
+    const bool checkStacks = stacksEnabled_ && !hiddenMemberFiles_.isEmpty();
+    if(!visibilityFilter_ && !checkStacks) {
         return true;
     }
     auto* fm = qobject_cast<Fm::FolderModel*>(sourceModel());
@@ -447,7 +461,13 @@ bool DesktopStackProxyModel::filterAcceptsRow(int sourceRow, const QModelIndex& 
     if(!info) {
         return true;
     }
-    return !hiddenMemberFiles_.contains(QString::fromStdString(info->name()));
+    if(visibilityFilter_ && !visibilityFilter_(info)) {
+        return false;
+    }
+    if(checkStacks && hiddenMemberFiles_.contains(QString::fromStdString(info->name()))) {
+        return false;
+    }
+    return true;
 }
 
 QIcon DesktopStackProxyModel::previewIconForSourceRow(int sourceRow) const {

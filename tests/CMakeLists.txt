@@ -51,3 +51,18 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
 endif()
 
 add_test(NAME stacks COMMAND test_stacks)
+
+add_executable(test_phase5
+    test_phase5.cpp
+)
+
+target_link_libraries(test_phase5
+    PRIVATE
+        noctalia_desktop_phase5_core
+)
+
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(test_phase5 PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+
+add_test(NAME phase5 COMMAND test_phase5)

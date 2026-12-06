@@ -12,6 +12,7 @@
 #define NOCTALIA_DESKTOP_SETTINGS_H
 
 #include "layoutengine.h"
+#include "phase5core.h"
 #include "stackmodel.h"
 #include "thememanager.h"
 #include "volumesource.h"
@@ -148,6 +149,12 @@ public:
     bool clickLabelToRename() const { return clickLabelToRename_; }
     void setClickLabelToRename(bool value) { clickLabelToRename_ = value; }
 
+    bool springLoadedFolders() const { return springLoadedFolders_; }
+    void setSpringLoadedFolders(bool enabled) { springLoadedFolders_ = enabled; }
+
+    int springLoadedDelayMs() const { return springLoadedDelayMs_; }
+    void setSpringLoadedDelayMs(int delayMs);
+
     // [Desktop]
     QFont desktopFont() const { return desktopFont_; }
     void setDesktopFont(const QFont& font) { desktopFont_ = font; }
@@ -184,6 +191,12 @@ public:
 
     bool showSymlinkBadge() const { return showSymlinkBadge_; }
     void setShowSymlinkBadge(bool show) { showSymlinkBadge_ = show; }
+
+    bool showTagDots() const { return showTagDots_; }
+    void setShowTagDots(bool show) { showTagDots_ = show; }
+
+    MultiScreenPolicy multiScreenPolicy() const { return multiScreenPolicy_; }
+    void setMultiScreenPolicy(MultiScreenPolicy policy) { multiScreenPolicy_ = policy; }
 
     int desktopIconSize() const { return desktopIconSize_; }
     void setDesktopIconSize(int size);
@@ -344,6 +357,8 @@ private:
     bool selectNewFiles_;
     bool returnKeyRenames_;
     bool clickLabelToRename_;
+    bool springLoadedFolders_;
+    int springLoadedDelayMs_;
 
     // [Desktop]
     QStringList screenNames_;
@@ -359,6 +374,8 @@ private:
     int labelHaloStrength_;
     bool showUntrustedBadge_;
     bool showSymlinkBadge_;
+    bool showTagDots_;
+    MultiScreenPolicy multiScreenPolicy_;
     int desktopIconSize_;
     QStringList desktopShortcuts_;
     bool desktopShowHidden_;

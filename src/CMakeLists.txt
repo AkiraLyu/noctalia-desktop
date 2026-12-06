@@ -91,6 +91,26 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(noctalia_desktop_stack_engine PRIVATE -Wall -Wextra -Wpedantic)
 endif()
 
+add_library(noctalia_desktop_phase5_core STATIC
+    phase5core.cpp
+    phase5core.h
+)
+
+target_link_libraries(noctalia_desktop_phase5_core
+    PUBLIC
+        Qt6::Core
+        Qt6::Gui
+)
+
+target_include_directories(noctalia_desktop_phase5_core
+    PUBLIC
+        ${CMAKE_CURRENT_SOURCE_DIR}
+)
+
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(noctalia_desktop_phase5_core PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+
 set(NOCTALIA_DESKTOP_SRCS
     main.cpp
     application.cpp
@@ -111,6 +131,8 @@ set(NOCTALIA_DESKTOP_SRCS
     widgettracker.h
     volumesource.cpp
     volumesource.h
+    screenassignments.cpp
+    screenassignments.h
     stackproxymodel.cpp
     stackproxymodel.h
     desktopitemdelegate.cpp
@@ -161,6 +183,7 @@ target_link_libraries(noctalia-desktop
         noctalia_desktop_widget_parser
         noctalia_desktop_volume_classifier
         noctalia_desktop_stack_engine
+        noctalia_desktop_phase5_core
         Qt6::Widgets
         Qt6::DBus
         LayerShellQtInterface

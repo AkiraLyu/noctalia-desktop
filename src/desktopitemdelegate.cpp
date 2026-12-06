@@ -9,7 +9,9 @@
 
 #include "desktopitemdelegate.h"
 
+#include "phase5core.h"
 #include "stackproxymodel.h"
+#include "volumesource.h"
 
 #include <QAbstractItemView>
 #include <QFontMetricsF>
@@ -42,6 +44,16 @@ constexpr qreal kIconTextGap = 5.0;
 constexpr qreal kPillPadX = 6.5;
 constexpr qreal kPillPadY = 1.8;
 constexpr qreal kPillRadius = 5.5;
+constexpr qreal kTagDotDiameter = 7.4;
+constexpr qreal kTagDotStep = 5.0;
+constexpr qreal kTagDotGap = 4.0;
+
+qreal tagDotsSpanWidth(int count) {
+    if(count <= 0) {
+        return 0.0;
+    }
+    return kTagDotDiameter + static_cast<qreal>(std::min(count, 3) - 1) * kTagDotStep;
+}
 
 int platePadXForIcon(int iconWidth) {
     return std::clamp(static_cast<int>(std::lround(iconWidth * 0.14)), 5, 11);
@@ -141,6 +153,7 @@ DesktopItemDelegate::DesktopItemDelegate(QAbstractItemView* view, QObject* paren
       haloStrength_(100),
       showUntrustedBadge_(false),
       showSymlinkBadge_(true),
+      showTagDots_(true),
       dimHiddenFiles_(true),
       editingIndex_(),
       cachedIconSize_(),
@@ -148,6 +161,7 @@ DesktopItemDelegate::DesktopItemDelegate(QAbstractItemView* view, QObject* paren
       tightBoundsByKey_(),
       opaqueByFile_(),
       opaqueByKey_(),
+      tagColorsByFile_(),
       haloPixmapCache_() {
 }
 
@@ -158,6 +172,7 @@ void DesktopItemDelegate::invalidateIconCaches() {
     tightBoundsByKey_.clear();
     opaqueByFile_.clear();
     opaqueByKey_.clear();
+    tagColorsByFile_.clear();
     haloPixmapCache_.clear();
 }
 
@@ -167,6 +182,14 @@ void DesktopItemDelegate::invalidateIconCacheForFile(const QString& fileName) {
     }
     tightBoundsByFile_.remove(fileName);
     opaqueByFile_.remove(fileName);
+}
+
+void DesktopItemDelegate::invalidateTagCacheForFile(const QString& fileName) {
+    if(fileName.isEmpty()) {
+        tagColorsByFile_.clear();
+        return;
+    }
+    tagColorsByFile_.remove(fileName);
 }
 
 void DesktopItemDelegate::ensureCacheIconSize(const QSize& iconSz) const {
@@ -279,6 +302,10 @@ void DesktopItemDelegate::setShowSymlinkBadge(bool show) {
     showSymlinkBadge_ = show;
 }
 
+void DesktopItemDelegate::setShowTagDots(bool show) {
+    showTagDots_ = show;
+}
+
 void DesktopItemDelegate::setDimHiddenFiles(bool dim) {
     dimHiddenFiles_ = dim;
     setShadowHidden(dim);
@@ -331,10 +358,84 @@ void DesktopItemDelegate::computeIconRects(
     textTop = iconPlateRect.bottom() + kIconTextGap;
 }
 
+QVector<QColor> DesktopItemDelegate::tagColorsForIndex(const QModelIndex& index) const {
+    if(!showTagDots_ || !index.isValid()) {
+        return {};
+    }
+    if(index.data(DesktopStackProxyModel::StackIsCollapsedRole).toBool()) {
+        return {};
+    }
+    const auto fileInfo = index.data(Fm::FolderModel::FileInfoRole).value<std::shared_ptr<const Fm::FileInfo>>();
+    if(!fileInfo || !fileInfo->isNative()) {
+        return {};
+    }
+    const QString fileName = QString::fromStdString(fileInfo->name());
+    if(fileName.isEmpty() || VolumeClassifier::isVolumeShortcutFileName(fileName)) {
+        return {};
+    }
+    const quint64 mtime = fileInfo->mtime();
+    const quint64 ctime = fileInfo->ctime();
+    const auto it = tagColorsByFile_.constFind(fileName);
+    if(it != tagColorsByFile_.cend() && it->mtime == mtime && it->ctime == ctime) {
+        return it->colors;
+    }
+
+    QVector<QColor> colors;
+    if(const auto localPath = fileInfo->path().localPath()) {
+        const QStringList tags = FileTagUtils::readNativeTags(QString::fromUtf8(localPath.get()));
+        const QVector<ColorTagDef> defs = FileTagUtils::extractColorTags(tags, 3);
+        colors.reserve(defs.size());
+        for(const ColorTagDef& def : defs) {
+            colors.push_back(def.color);
+        }
+    }
+
+    if(tagColorsByFile_.size() >= 512) {
+        tagColorsByFile_.clear();
+    }
+    tagColorsByFile_.insert(fileName, CachedTagColors{mtime, ctime, colors});
+    return colors;
+}
+
+void DesktopItemDelegate::drawTagDots(
+    QPainter* painter,
+    const QRectF& tagDotsRect,
+    const QVector<QColor>& colors,
+    bool selected) const {
+    if(!painter || colors.isEmpty() || tagDotsRect.isEmpty()) {
+        return;
+    }
+    const int count = std::min<int>(3, static_cast<int>(colors.size()));
+    const qreal topY = tagDotsRect.top() + (tagDotsRect.height() - kTagDotDiameter) * 0.5;
+    const QColor shadowColor(0, 0, 0, selected ? 68 : 96);
+    const QColor rimColor = (!selected && labelBackdropStyle_ == LabelBackdropStyle::ThemePill && !theme_.isDark)
+                                ? QColor(255, 255, 255, 245)
+                                : QColor(255, 255, 255, 228);
+
+    painter->save();
+    painter->setRenderHint(QPainter::Antialiasing, true);
+    // Draw back-to-front so the primary (leftmost) tag dot layers on top like macOS Finder.
+    for(int i = count - 1; i >= 0; --i) {
+        const QRectF dotRect(
+            tagDotsRect.left() + static_cast<qreal>(i) * kTagDotStep,
+            topY,
+            kTagDotDiameter,
+            kTagDotDiameter);
+        painter->setPen(Qt::NoPen);
+        painter->setBrush(shadowColor);
+        painter->drawEllipse(dotRect.adjusted(-0.25, -0.25, 0.25, 0.25).translated(0.0, 0.75));
+        painter->setBrush(colors.at(i));
+        painter->setPen(QPen(rimColor, 1.0));
+        painter->drawEllipse(dotRect);
+    }
+    painter->restore();
+}
+
 DesktopItemDelegate::ItemLayout DesktopItemDelegate::computeItemLayout(
     const QRectF& cellRect,
     const QFont& font,
-    const QString& text) const {
+    const QString& text,
+    int tagDotCount) const {
 
     ItemLayout layout;
     const QSize iconSz = iconSize().isValid() ? iconSize() : QSize(64, 64);
@@ -357,6 +458,10 @@ DesktopItemDelegate::ItemLayout DesktopItemDelegate::computeItemLayout(
         return layout;
     }
 
+    const int clampedDots = std::clamp(tagDotCount, 0, 3);
+    const qreal dotsSpan = tagDotsSpanWidth(clampedDots);
+    const qreal firstLineReserve = (clampedDots > 0) ? (dotsSpan + kTagDotGap) : 0.0;
+
     QTextLayout textLayout(text, labelFont);
     QTextOption textOpt;
     textOpt.setAlignment(Qt::AlignHCenter);
@@ -370,7 +475,9 @@ DesktopItemDelegate::ItemLayout DesktopItemDelegate::computeItemLayout(
         if(!line.isValid()) {
             break;
         }
-        line.setLineWidth(maxTextW);
+        const qreal reserveW = (i == 0) ? firstLineReserve : 0.0;
+        const qreal lineMaxW = std::max<qreal>(16.0, maxTextW - reserveW);
+        line.setLineWidth(lineMaxW);
         const int start = line.textStart();
         const int len = line.textLength();
         const bool isLastAllowed = (i == maxTextLines_ - 1);
@@ -380,22 +487,24 @@ DesktopItemDelegate::ItemLayout DesktopItemDelegate::computeItemLayout(
         if(isLastAllowed && hasRemainder) {
             const QString remaining = text.mid(start).simplified();
             // macOS Finder middle-elision keeps both the filename prefix and its extension visible.
-            lineStr = fm.elidedText(remaining, Qt::ElideMiddle, maxTextW);
+            lineStr = fm.elidedText(remaining, Qt::ElideMiddle, lineMaxW);
         }
         else {
             lineStr = text.mid(start, len).trimmed();
         }
 
-        const qreal advanceW = std::min(maxTextW, std::ceil(fm.horizontalAdvance(lineStr)) + 1.0);
-        const QRectF lineRect(
-            cellRect.left() + (cellRect.width() - advanceW) * 0.5,
-            y,
-            advanceW,
-            lineH);
-        layout.lines.push_back(WrappedLine{lineStr, lineRect});
+        const qreal advanceW = std::min(lineMaxW, std::ceil(fm.horizontalAdvance(lineStr)) + 1.0);
+        const qreal totalW = reserveW + advanceW;
+        const qreal contentLeft = cellRect.left() + (cellRect.width() - totalW) * 0.5;
+        const QRectF textRect(contentLeft + reserveW, y, advanceW, lineH);
+        const QRectF pillRect(contentLeft, y, totalW, lineH);
+        if(i == 0 && clampedDots > 0) {
+            layout.tagDotsRect = QRectF(contentLeft, y, dotsSpan, lineH);
+        }
+        layout.lines.push_back(WrappedLine{lineStr, textRect, pillRect});
         layout.textUnionRect = layout.textUnionRect.isNull()
-                                   ? lineRect
-                                   : layout.textUnionRect.united(lineRect);
+                                   ? pillRect
+                                   : layout.textUnionRect.united(pillRect);
         y += lineH;
     }
     textLayout.endLayout();
@@ -411,7 +520,8 @@ QRectF DesktopItemDelegate::labelBoundingRect(
         return QRectF();
     }
     const QString text = index.data(Qt::DisplayRole).toString();
-    const ItemLayout layout = computeItemLayout(QRectF(visualRect), font, text);
+    const int dotCount = static_cast<int>(tagColorsForIndex(index).size());
+    const ItemLayout layout = computeItemLayout(QRectF(visualRect), font, text, dotCount);
     if(layout.textUnionRect.isNull()) {
         return QRectF();
     }
@@ -573,10 +683,11 @@ bool DesktopItemDelegate::isPointOnItem(
     }
 
     const QString text = index.data(Qt::DisplayRole).toString();
-    const ItemLayout layout = computeItemLayout(QRectF(visualRect), font, text);
+    const int dotCount = static_cast<int>(tagColorsForIndex(index).size());
+    const ItemLayout layout = computeItemLayout(QRectF(visualRect), font, text, dotCount);
 
     for(const WrappedLine& line : layout.lines) {
-        const QRectF pill = line.rect.adjusted(-kPillPadX, -kPillPadY, kPillPadX, kPillPadY);
+        const QRectF pill = line.pillRect.adjusted(-kPillPadX, -kPillPadY, kPillPadX, kPillPadY);
         if(pill.contains(pt)) {
             return true;
         }
@@ -587,7 +698,7 @@ bool DesktopItemDelegate::isPointOnItem(
     }
 
     if(!layout.lines.isEmpty()) {
-        const QRectF firstPill = layout.lines.constFirst().rect.adjusted(-kPillPadX, -kPillPadY, kPillPadX, kPillPadY);
+        const QRectF firstPill = layout.lines.constFirst().pillRect.adjusted(-kPillPadX, -kPillPadY, kPillPadX, kPillPadY);
         const qreal bridgeLeft = std::max(layout.iconPlateRect.left(), firstPill.left());
         const qreal bridgeRight = std::min(layout.iconPlateRect.right(), firstPill.right());
         if(bridgeRight > bridgeLeft) {
@@ -613,11 +724,12 @@ bool DesktopItemDelegate::intersectsMarquee(
         return false;
     }
     const QString text = index.data(Qt::DisplayRole).toString();
-    const ItemLayout layout = computeItemLayout(QRectF(visualRect), font, text);
+    const int dotCount = static_cast<int>(tagColorsForIndex(index).size());
+    const ItemLayout layout = computeItemLayout(QRectF(visualRect), font, text, dotCount);
     const QRectF mr(marqueeRect);
 
     for(const WrappedLine& line : layout.lines) {
-        if(line.rect.adjusted(-kPillPadX, -kPillPadY, kPillPadX, kPillPadY).intersects(mr)) {
+        if(line.pillRect.adjusted(-kPillPadX, -kPillPadY, kPillPadX, kPillPadY).intersects(mr)) {
             return true;
         }
     }
@@ -933,7 +1045,7 @@ QPainterPath DesktopItemDelegate::buildMergedPillPath(
     merged.setFillRule(Qt::WindingFill);
     for(int i = 0; i < lines.size(); ++i) {
         const qreal extraBottom = (i + 1 < lines.size()) ? 1.8 : 0.0;
-        const QRectF pillRect = lines[i].rect.adjusted(
+        const QRectF pillRect = lines[i].pillRect.adjusted(
             -padX,
             -padY,
             padX,
@@ -1002,7 +1114,8 @@ void DesktopItemDelegate::drawBlurredHaloText(
 
     const int haloPadLogical = std::clamp(haloRadius_ * 2 + 1, 4, 18);
     const QRectF logicalBox = unionRect.adjusted(-haloPadLogical, -haloPadLogical, haloPadLogical, haloPadLogical);
-    const QString cacheKey = QStringLiteral("%1|%2|%3|%4|%5|%6|%7|%8")
+    const int firstLineShift = static_cast<int>(std::lround((lines.constFirst().rect.left() - unionRect.left()) * 2.0));
+    const QString cacheKey = QStringLiteral("%1|%2|%3|%4|%5|%6|%7|%8|%9")
                                  .arg(keyText,
                                       font.key(),
                                       textColor.name(QColor::HexArgb),
@@ -1010,7 +1123,8 @@ void DesktopItemDelegate::drawBlurredHaloText(
                                  .arg(static_cast<int>(std::lround(logicalBox.width())))
                                  .arg(static_cast<int>(std::lround(dpr * 100.0)))
                                  .arg(haloRadius_)
-                                 .arg(haloStrength_);
+                                 .arg(haloStrength_)
+                                 .arg(firstLineShift);
 
     auto it = haloPixmapCache_.constFind(cacheKey);
     if(it == haloPixmapCache_.cend()) {
@@ -1200,7 +1314,12 @@ void DesktopItemDelegate::paint(
                           || (opt.widget && opt.widget->hasFocus());
     const bool isEditing = (editingIndex_.isValid() && editingIndex_ == index);
 
-    const ItemLayout layout = computeItemLayout(QRectF(opt.rect), opt.font, opt.text);
+    const QVector<QColor> tagColors = tagColorsForIndex(index);
+    const ItemLayout layout = computeItemLayout(
+        QRectF(opt.rect),
+        opt.font,
+        opt.text,
+        static_cast<int>(tagColors.size()));
 
     painter->save();
     painter->setRenderHint(QPainter::Antialiasing, true);
@@ -1304,6 +1423,9 @@ void DesktopItemDelegate::paint(
         }
         else {
             drawLabelWithBackdrop(painter, layout.lines, labelFont);
+        }
+        if(!tagColors.isEmpty() && !layout.tagDotsRect.isEmpty()) {
+            drawTagDots(painter, layout.tagDotsRect, tagColors, isSelected);
         }
     }
 

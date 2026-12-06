@@ -17,6 +17,7 @@
 #include "surface.h"
 #include "xdgdir.h"
 
+#include <QAbstractItemView>
 #include <QCommandLineOption>
 #include <QCommandLineParser>
 #include <QCommonStyle>
@@ -169,6 +170,7 @@ Application::Application(int& argc, char** argv)
       themeManager_(this),
       widgetTracker_(this),
       volumeSource_(this),
+      screenAssignments_(this),
       proxyStyle_(nullptr),
       defaultShortcuts_(),
       profileName_(QStringLiteral("default")),
@@ -255,6 +257,7 @@ void Application::init() {
         connect(&themeManager_, &ThemeManager::themeChanged, this, &Application::onThemeChanged);
         connect(&widgetTracker_, &WidgetTracker::widgetsChanged, this, &Application::onNoctaliaWidgetsChanged);
         connect(&volumeSource_, &VolumeSource::volumesChanged, this, &Application::onVolumesChanged);
+        connect(&screenAssignments_, &ScreenAssignmentStore::assignmentsChanged, this, &Application::onScreenAssignmentsChanged);
         connect(this, &QCoreApplication::aboutToQuit, this, &Application::onAboutToQuit);
         installSignalHandlers();
         userDesktopFolder_ = XdgDir::readDesktopDir();
@@ -329,6 +332,10 @@ bool Application::parseCommandLineArgs() {
         QStringLiteral("set-exclusion-rects"),
         tr("Override runtime exclusion rectangles (x,y,w,h;...; empty clears; optionally with --screen)"),
         tr("SPEC"));
+    const QCommandLineOption multiScreenModeOpt(
+        QStringLiteral("multi-screen-mode"),
+        tr("Set multi-display icon ownership policy (independent|primary-only|mirror)"),
+        tr("MODE"));
     const QCommandLineOption reloadOpt(
         QStringLiteral("reload"),
         tr("Reload configuration file from disk"));
@@ -369,6 +376,7 @@ bool Application::parseCommandLineArgs() {
         toggleStacksOpt,
         stackGroupByOpt,
         exclusionRectsOpt,
+        multiScreenModeOpt,
         reloadOpt,
         screenOpt,
         layerOpt,
@@ -435,6 +443,9 @@ bool Application::parseCommandLineArgs() {
         if(parser.isSet(exclusionRectsOpt)) {
             iface.call(QStringLiteral("setExclusionRects"), targetScreen, parser.value(exclusionRectsOpt));
         }
+        if(parser.isSet(multiScreenModeOpt)) {
+            iface.call(QStringLiteral("setMultiScreenMode"), parser.value(multiScreenModeOpt));
+        }
         if(wantsPreferences) {
             iface.call(QStringLiteral("openPreferences"), prefPage);
         }
@@ -456,6 +467,7 @@ bool Application::parseCommandLineArgs() {
     }
 
     settings_.load(profileName_);
+    screenAssignments_.load(profileName_);
     themeManager_.configure(settings_);
     if(proxyStyle_) {
         const DesktopTheme& t = themeManager_.theme();
@@ -488,6 +500,7 @@ bool Application::parseCommandLineArgs() {
                              && !parser.isSet(stacksOffOpt)
                              && !parser.isSet(toggleStacksOpt)
                              && !parser.isSet(stackGroupByOpt)
+                             && !parser.isSet(multiScreenModeOpt)
                              && !daemonMode_;
 
     bool keepRunning = false;
@@ -528,6 +541,9 @@ bool Application::parseCommandLineArgs() {
     }
     if(parser.isSet(cleanUpByOpt)) {
         cleanUpBy(targetScreen, parser.value(cleanUpByOpt));
+    }
+    if(parser.isSet(multiScreenModeOpt)) {
+        setMultiScreenMode(parser.value(multiScreenModeOpt));
     }
 
     if(wantsPreferences) {
@@ -584,6 +600,7 @@ void Application::onAboutToQuit() {
     for(DesktopWindow* win : std::as_const(desktopWindows_)) {
         win->saveItemPositions();
     }
+    screenAssignments_.save();
     volumeSource_.cleanupAll();
     // Avoid persisting transient CLI --layer override unless the user explicitly saved preferences.
     if(cliLayerOverride_.has_value()) {
@@ -616,6 +633,7 @@ const QHash<QString, QKeySequence>& Application::defaultShortcuts() const {
         defaultShortcuts_.insert(QStringLiteral("actionRename"), QKeySequence(Qt::Key_F2));
         defaultShortcuts_.insert(QStringLiteral("actionFileProperties"), QKeySequence(Qt::ALT | Qt::Key_Return));
         defaultShortcuts_.insert(QStringLiteral("actionCleanUp"), QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_L));
+        defaultShortcuts_.insert(QStringLiteral("actionNewFolderWithSelection"), QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_N));
     }
     return defaultShortcuts_;
 }
@@ -659,6 +677,7 @@ void Application::desktopManager(bool enabled) {
         }
         connect(this, &QGuiApplication::screenAdded, this, &Application::onScreenAdded);
         connect(this, &QGuiApplication::screenRemoved, this, &Application::onScreenRemoved);
+        connect(this, &QGuiApplication::primaryScreenChanged, this, &Application::onScreenAssignmentsChanged);
 
         if(allScreens.isEmpty()) {
             desktopWindows_.append(createDesktopWindow(nullptr, 0));
@@ -676,6 +695,7 @@ void Application::desktopManager(bool enabled) {
             delete win;
         }
         desktopWindows_.clear();
+        screenAssignments_.save();
         volumeSource_.cleanupAll();
 
         const auto allScreens = screens();
@@ -685,6 +705,7 @@ void Application::desktopManager(bool enabled) {
         }
         disconnect(this, &QGuiApplication::screenAdded, this, &Application::onScreenAdded);
         disconnect(this, &QGuiApplication::screenRemoved, this, &Application::onScreenRemoved);
+        disconnect(this, &QGuiApplication::primaryScreenChanged, this, &Application::onScreenAssignmentsChanged);
     }
 
     enableDesktopManager_ = enabled;
@@ -769,8 +790,75 @@ void Application::setExclusionRects(const QString& screenName, const QString& re
     widgetTracker_.setManualExclusionRects(screenName, parsed);
 }
 
+void Application::setMultiScreenMode(const QString& mode) {
+    const MultiScreenPolicy parsed = ScreenAssignmentResolver::policyFromString(mode);
+    if(settings_.multiScreenPolicy() == parsed) {
+        return;
+    }
+    settings_.setMultiScreenPolicy(parsed);
+    settings_.save();
+    updateDesktopsFromSettings(false);
+}
+
+void Application::moveItemsToScreen(const QStringList& fileNames, const QString& screenName) {
+    if(fileNames.isEmpty()) {
+        return;
+    }
+    screenAssignments_.assignFiles(fileNames, screenName);
+}
+
+QStringList Application::connectedScreenNames() const {
+    QStringList names;
+    const auto allScreens = screens();
+    for(QScreen* scr : allScreens) {
+        if(scr && !scr->name().isEmpty() && !names.contains(scr->name())) {
+            names.append(scr->name());
+        }
+    }
+    if(names.isEmpty()) {
+        for(DesktopWindow* win : desktopWindows_) {
+            if(win && !win->screenName().isEmpty() && !names.contains(win->screenName())) {
+                names.append(win->screenName());
+            }
+        }
+    }
+    return names;
+}
+
+QString Application::primaryScreenName() const {
+    if(QScreen* primary = primaryScreen(); primary && !primary->name().isEmpty()) {
+        return primary->name();
+    }
+    const QStringList names = connectedScreenNames();
+    return names.isEmpty() ? QString() : names.constFirst();
+}
+
+DesktopWindow* Application::desktopWindowForView(QObject* viewObj) const {
+    if(!viewObj) {
+        return nullptr;
+    }
+    for(DesktopWindow* win : desktopWindows_) {
+        if(!win) {
+            continue;
+        }
+        if(QAbstractItemView* view = win->childView()) {
+            if(viewObj == view || viewObj == view->viewport()) {
+                return win;
+            }
+        }
+    }
+    return nullptr;
+}
+
+void Application::notifyFileTagsChanged(const QStringList& fileNames) {
+    for(DesktopWindow* win : std::as_const(desktopWindows_)) {
+        win->refreshTagsForFiles(fileNames);
+    }
+}
+
 void Application::reload() {
     settings_.load(profileName_);
+    screenAssignments_.load(profileName_);
     themeManager_.configure(settings_);
     if(proxyStyle_) {
         const DesktopTheme& t = themeManager_.theme();
@@ -812,6 +900,12 @@ void Application::onNoctaliaWidgetsChanged() {
 void Application::onVolumesChanged() {
     for(DesktopWindow* win : std::as_const(desktopWindows_)) {
         win->queueRelayout(100);
+    }
+}
+
+void Application::onScreenAssignmentsChanged() {
+    for(DesktopWindow* win : std::as_const(desktopWindows_)) {
+        win->refreshScreenOwnership();
     }
 }
 
@@ -885,6 +979,7 @@ void Application::onScreenAdded(QScreen* newScreen) {
     }
 
     desktopWindows_.append(createDesktopWindow(newScreen, desktopWindows_.size()));
+    onScreenAssignmentsChanged();
 }
 
 void Application::onScreenRemoved(QScreen* oldScreen) {
@@ -903,6 +998,7 @@ void Application::onScreenRemoved(QScreen* oldScreen) {
             delete win;
         }
     }
+    onScreenAssignmentsChanged();
 }
 
 void Application::onScreenGeometryChanged(const QRect& /*rect*/) {

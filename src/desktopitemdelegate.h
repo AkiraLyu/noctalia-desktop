@@ -56,12 +56,16 @@ public:
     void setShowSymlinkBadge(bool show);
     bool showSymlinkBadge() const { return showSymlinkBadge_; }
 
+    void setShowTagDots(bool show);
+    bool showTagDots() const { return showTagDots_; }
+
     void setDimHiddenFiles(bool dim);
     bool dimHiddenFiles() const { return dimHiddenFiles_; }
 
-    // Clears cached thumbnail opacity flags and tight non-transparent hit bounds.
+    // Clears cached thumbnail opacity flags, tight hit bounds, halo pixmaps, and tag colors.
     void invalidateIconCaches();
     void invalidateIconCacheForFile(const QString& fileName);
+    void invalidateTagCacheForFile(const QString& fileName);
 
     // Draws a compact rounded pill badge showing a multi-item count (stacks & multi-icon drag).
     void drawCountBadge(QPainter* painter, const QRectF& plateRect, int count, bool selected) const;
@@ -110,18 +114,30 @@ private:
     struct WrappedLine {
         QString text;
         QRectF rect;
+        QRectF pillRect;
     };
 
     struct ItemLayout {
         QRectF iconPlateRect;
         QRectF iconRect;
         QRectF textAreaRect;
+        QRectF tagDotsRect;
         QVector<WrappedLine> lines;
         QRectF textUnionRect;
         qreal plateRadius = 10.0;
     };
 
-    ItemLayout computeItemLayout(const QRectF& cellRect, const QFont& font, const QString& text) const;
+    ItemLayout computeItemLayout(
+        const QRectF& cellRect,
+        const QFont& font,
+        const QString& text,
+        int tagDotCount = 0) const;
+    QVector<QColor> tagColorsForIndex(const QModelIndex& index) const;
+    void drawTagDots(
+        QPainter* painter,
+        const QRectF& tagDotsRect,
+        const QVector<QColor>& colors,
+        bool selected) const;
     void computeIconRects(const QRectF& cellRect, QRectF& iconPlateRect, QRectF& iconRect, qreal& textTop) const;
     QRectF computeTightIconRect(const QRectF& iconRect, const QModelIndex& index) const;
     bool isOpaqueCardCached(const QPixmap& pixmap, const QString& fileKey, quint64 mtime, quint64 fileSize) const;
@@ -160,6 +176,12 @@ private:
         bool opaque = false;
     };
 
+    struct CachedTagColors {
+        quint64 mtime = 0;
+        quint64 ctime = 0;
+        QVector<QColor> colors;
+    };
+
     DesktopTheme theme_;
     int maxTextLines_;
     LabelBackdropStyle labelBackdropStyle_;
@@ -167,6 +189,7 @@ private:
     int haloStrength_;
     bool showUntrustedBadge_;
     bool showSymlinkBadge_;
+    bool showTagDots_;
     bool dimHiddenFiles_;
     mutable QPersistentModelIndex editingIndex_;
     mutable QSize cachedIconSize_;
@@ -174,6 +197,7 @@ private:
     mutable QHash<qint64, QRectF> tightBoundsByKey_;
     mutable QHash<QString, CachedOpaqueFlag> opaqueByFile_;
     mutable QHash<qint64, bool> opaqueByKey_;
+    mutable QHash<QString, CachedTagColors> tagColorsByFile_;
     mutable QHash<QString, QPixmap> haloPixmapCache_;
 };
 

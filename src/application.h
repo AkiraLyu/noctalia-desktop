@@ -11,6 +11,7 @@
 #ifndef NOCTALIA_DESKTOP_APPLICATION_H
 #define NOCTALIA_DESKTOP_APPLICATION_H
 
+#include "screenassignments.h"
 #include "settings.h"
 #include "thememanager.h"
 #include "volumesource.h"
@@ -94,7 +95,14 @@ public:
     const WidgetTracker& widgetTracker() const { return widgetTracker_; }
     VolumeSource& volumeSource() { return volumeSource_; }
     const VolumeSource& volumeSource() const { return volumeSource_; }
+    ScreenAssignmentStore& screenAssignments() { return screenAssignments_; }
+    const ScreenAssignmentStore& screenAssignments() const { return screenAssignments_; }
     Fm::LibFmQt& libFm() { return libFm_; }
+
+    QStringList connectedScreenNames() const;
+    QString primaryScreenName() const;
+    DesktopWindow* desktopWindowForView(QObject* viewObj) const;
+    void notifyFileTagsChanged(const QStringList& fileNames);
 
     bool underWayland() const { return underWayland_; }
     QString profileName() const { return profileName_; }
@@ -112,6 +120,8 @@ public:
     void toggleStacks();
     void setStackGroupBy(const QString& groupBy);
     void setExclusionRects(const QString& screenName, const QString& rectsSpec);
+    void setMultiScreenMode(const QString& mode);
+    void moveItemsToScreen(const QStringList& fileNames, const QString& screenName);
     void reload();
     void openPreferences(const QString& page = QString());
 
@@ -127,6 +137,7 @@ protected Q_SLOTS:
     void onThemeChanged(const NoctaliaDesktop::DesktopTheme& theme);
     void onNoctaliaWidgetsChanged();
     void onVolumesChanged();
+    void onScreenAssignmentsChanged();
     void onScreenGeometryChanged(const QRect& rect);
     void onAvailableGeometryChanged(const QRect& rect);
     void onScreenAdded(QScreen* newScreen);
@@ -152,6 +163,7 @@ private:
     ThemeManager themeManager_;
     WidgetTracker widgetTracker_;
     VolumeSource volumeSource_;
+    ScreenAssignmentStore screenAssignments_;
     ProxyStyle* proxyStyle_;
     mutable QHash<QString, QKeySequence> defaultShortcuts_;
     QString profileName_;

@@ -19,6 +19,7 @@
 #include "volumesource.h"
 
 #include <QColor>
+#include <QElapsedTimer>
 #include <QHash>
 #include <QItemSelection>
 #include <QPersistentModelIndex>
@@ -83,6 +84,9 @@ public:
     // Extension seam for runtime reserved areas (e.g. Noctalia desktop widgets).
     void setExclusionRects(const QVector<QRect>& rects);
     void refreshNoctaliaWidgets();
+    void refreshScreenOwnership();
+    void refreshTagsForFiles(const QStringList& fileNames);
+    void removeCustomPositionsForFiles(const QStringList& fileNames);
 
     int screenIndex() const { return screenIndex_; }
     QString screenName() const { return screenName_; }
@@ -110,6 +114,7 @@ protected:
     void childDragMoveEvent(QDragMoveEvent* e) override;
     void childDropEvent(QDropEvent* e) override;
     void closeEvent(QCloseEvent* event) override;
+    void hideEvent(QHideEvent* event) override;
     void paintEvent(QPaintEvent* event) override;
     void showEvent(QShowEvent* event) override;
 
@@ -139,6 +144,9 @@ protected Q_SLOTS:
     void onRenameActivated();
     void onDeleteActivated();
     void onFilePropertiesActivated();
+    void onNewFolderWithSelectionActivated();
+    void onSpringLoadTimeout();
+    void onSpringPulseTimeout();
 
     void updateTrashIcon();
     void onInlineRenaming(const QString& oldName, const QString& newName);
@@ -161,6 +169,12 @@ private:
     LayoutConfig buildLayoutConfig(QScreen* screen) const;
     void addDesktopActions(QMenu* menu);
     void addStackGroupBySubmenu(QMenu* parentMenu);
+    void addMoveToDisplaySubmenu(QMenu* menu, const QStringList& fileNames, QAction* beforeAction = nullptr);
+    void addColorTagsSubmenu(QMenu* menu, const Fm::FileInfoList& files, QAction* beforeAction = nullptr);
+    Fm::FileInfoList collectMovableSelection(const Fm::FileInfoList& source) const;
+    void tryStartPendingNewFolderRename();
+    void cancelSpringLoad();
+    void updateSpringLoadTarget(const QModelIndex& dropIndex, bool isTrash, bool dragOnSelf);
     void showStackContextMenu(
         const StackGroup& group,
         bool isExpanded,
@@ -245,6 +259,8 @@ private:
     QTimer* positionSaveTimer_;
     QTimer* trashUpdateTimer_;
     QTimer* labelRenameTimer_;
+    QTimer* springLoadTimer_;
+    QTimer* springPulseTimer_;
     GFileMonitor* trashMonitor_;
 
     struct ExpandedStackVisual {
@@ -279,6 +295,12 @@ private:
 
     QPersistentModelIndex pendingRenameIndex_;
     QPoint labelPressPos_;
+    QString pendingNewFolderRename_;
+    QElapsedTimer pendingNewFolderTimer_;
+    QStringList pendingExternalDropNames_;
+    QPersistentModelIndex springLoadTargetIndex_;
+    bool springLoadedThisHover_;
+    bool springPulseOn_;
     QRect dropRect_;
     QStringList filesToTrust_;
 };
