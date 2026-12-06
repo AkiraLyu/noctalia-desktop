@@ -36,6 +36,9 @@ cmake --install build --prefix /usr/local
 | `--layer <bottom\|background>` | 临时覆盖当前会话的 Layer-Shell 层级 |
 | `--show` / `--hide` / `--toggle` | 显示、隐藏或切换桌面图标可见性，可配合 `--screen <OUTPUT>` 指定输出 |
 | `--clean-up` | 清除自定义图标坐标并按当前排序重新排列 |
+| `--clean-up-by <CRITERION>` | 按 `name`、`kind`、`date-modified`、`date-created` 或 `size` 一次性整理网格，可配合 `--screen <OUTPUT>` 指定输出 |
+| `--stacks` / `--no-stacks` / `--toggle-stacks` | 启用、关闭或切换 macOS 风格桌面文件叠放（Stacks） |
+| `--stack-group-by <MODE>` | 设置叠放分组方式（`kind`、`date-modified`、`date-created`、`tags`） |
 | `--set-exclusion-rects <SPEC>` | 按 `x,y,w,h;...` 覆盖运行时避让与穿透矩形，传入空字符串可清除，可配合 `--screen <OUTPUT>` 使用 |
 | `--reload` | 重新读取磁盘配置文件并刷新桌面窗口 |
 | `--preferences [--page <general\|layout\|advanced>]` | 打开桌面偏好设置窗口（兼容 `--desktop-pref=<PAGE>`） |
@@ -56,6 +59,12 @@ noctalia theme /path/to/wallpaper.png --both -o ~/.config/noctalia-desktop/color
 ```
 
 未提供 JSON 文件时，按自定义 `AccentColor` 与当前 Qt 系统调色板顺序回退。桌面右键菜单在检测到 `$XDG_RUNTIME_DIR/noctalia-$WAYLAND_DISPLAY.sock` 或 `noctalia` 命令时，会直接提供壁纸选择（`panel-open wallpaper`）与桌面小组件编辑（`desktop-widgets-edit`）入口。
+
+## 排列模式、一次性整理与桌面叠放
+
+`[Layout]` 分节支持 `snap-to-grid`、`keep-sorted` 与 `free` 三种排列模式。在 `free` 模式下拖动单个或多个图标时，程序记录指针抓取偏移并保留其余未移动图标的当前视觉坐标，同时将后拖动或新拖入的图标抬升至叠放顶层（相对层序以 `z` 键随坐标保存于 `desktop-items-<output>.conf`）。当多个图标部分重合时，绘制与命中按自底向上/自顶向下的层序计算，优先匹配图标非透明像素外接框与逐行文件名胶囊，保留下方图标露出区域的可见性与可点击性；选中的图标会临时置于所有未选中图标之上，取消选中后立即恢复原有层序。在 `free` 与 `keep-sorted` 之间切换时会保留磁盘上的自定义像素坐标。在 `snap-to-grid` 与 `free` 模式下，右键菜单的 `Clean Up By`、命令行 `--clean-up-by` 与 DBus 方法 `cleanUpBy(screenName, criterion)` 可按名称、类型、修改日期、创建日期或大小一次性将图标排入避让小组件后的网格槽位，同时保留后续自由拖动能力。
+
+启用 `UseStacks=true`（通过桌面右键菜单 `Use Stacks`、偏好设置 `Layout & Wayland` 页、CLI `--stacks` 或 DBus `setStacksEnabled` / `toggleStacks` / `setStackGroupBy`）后，`DesktopStackProxyModel` 会在 `Fm::ProxyFolderModel` 之上按 `StackGroupBy`（`kind`、`date-modified`、`date-created`、`tags`，其中 `tags` 读取 Linux `user.xdg.tags` 扩展属性）将数量不少于 2 的常规文件折叠为扇形叠放卡片并显示数量角标与最多 3 张预览缩略图；文件夹、挂载卷、系统快捷方式与单文件分类保持独立显示。单击或按 `Return` 可在原地展开叠放（并在组首保留可点击的折叠头卡片与柔和分组背板），点击折叠头、右键成员选择收起或按 `Esc` 即可重新折叠。关闭 `UseStacks` 后，桌面图标恢复原先保存的自定义坐标。
 
 ## 桌面小组件避让与输入穿透
 

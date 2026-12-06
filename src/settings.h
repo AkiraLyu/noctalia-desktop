@@ -12,6 +12,7 @@
 #define NOCTALIA_DESKTOP_SETTINGS_H
 
 #include "layoutengine.h"
+#include "stackmodel.h"
 #include "volumesource.h"
 
 #include <QColor>
@@ -229,6 +230,12 @@ public:
     ArrangeMode arrangeMode() const { return arrangeMode_; }
     void setArrangeMode(ArrangeMode mode) { arrangeMode_ = mode; }
 
+    bool useStacks() const { return useStacks_; }
+    void setUseStacks(bool use) { useStacks_ = use; }
+
+    StackGroupBy stackGroupBy() const { return stackGroupBy_; }
+    void setStackGroupBy(StackGroupBy mode) { stackGroupBy_ = mode; }
+
     // [Wayland]
     SurfaceLayer surfaceLayer() const { return surfaceLayer_; }
     void setSurfaceLayer(SurfaceLayer layer) { surfaceLayer_ = layer; }
@@ -359,6 +366,8 @@ private:
     // [Layout]
     LayoutAnchor layoutAnchor_;
     ArrangeMode arrangeMode_;
+    bool useStacks_;
+    StackGroupBy stackGroupBy_;
 
     // [Wayland]
     SurfaceLayer surfaceLayer_;

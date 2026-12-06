@@ -15,10 +15,12 @@
 #include <QSize>
 #include <QVector>
 
+#include <cstdint>
 #include <functional>
 #include <set>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace NoctaliaDesktop {
@@ -80,6 +82,12 @@ public:
         std::unordered_map<std::string, QPoint>& activeCustomPos,
         bool stickAutoPlaced);
 
+    // Assigns items sequentially into unblocked grid slots for one-shot "Clean Up By" actions.
+    // Works regardless of whether cfg.arrangeMode is SnapToGrid or Free.
+    static std::unordered_map<std::string, QPoint> computeCleanUpPositions(
+        const LayoutConfig& cfg,
+        const std::vector<LayoutItem>& orderedItems);
+
     // Places a dropped/moved item and pushes displaced sticky items along the anchor flow.
     static bool placeStickyItem(
         const LayoutConfig& cfg,
@@ -89,6 +97,22 @@ public:
         bool reachedLastCell,
         const std::set<std::string>& pinnedFiles,
         const std::set<std::string>& draggedFiles = {});
+
+    // Raises movedFiles to the top of zOrder (in order; last entry sits highest).
+    static void raiseInZOrder(
+        std::unordered_map<std::string, std::uint64_t>& zOrder,
+        const std::vector<std::string>& movedFiles);
+
+    // Re-indexes positive zOrder entries densely to 1..N while keeping strict relative order.
+    static void compactZOrder(std::unordered_map<std::string, std::uint64_t>& zOrder);
+
+    // Returns row indices sorted back-to-front (paint order) for Free Placement stacking:
+    // unselected items first (ascending zOrder, then row), followed by selected items
+    // (ascending zOrder, then row). Iterate in reverse for top-to-bottom hit-testing.
+    static std::vector<int> computeVisualOrder(
+        const std::vector<std::string>& rowNames,
+        const std::unordered_map<std::string, std::uint64_t>& zOrder,
+        const std::unordered_set<std::string>& selectedNames);
 
 private:
     static bool isValidConfig(const LayoutConfig& cfg);

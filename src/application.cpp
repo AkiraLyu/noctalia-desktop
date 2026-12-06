@@ -308,6 +308,23 @@ bool Application::parseCommandLineArgs() {
     const QCommandLineOption cleanUpOpt(
         QStringLiteral("clean-up"),
         tr("Clear custom positions and re-arrange desktop items neatly"));
+    const QCommandLineOption cleanUpByOpt(
+        QStringLiteral("clean-up-by"),
+        tr("One-shot arrange desktop items by criterion (name|kind|date-modified|date-created|size)"),
+        tr("CRITERION"));
+    const QCommandLineOption stacksOnOpt(
+        QStringLiteral("stacks"),
+        tr("Enable macOS-style desktop file stacks"));
+    const QCommandLineOption stacksOffOpt(
+        QStringLiteral("no-stacks"),
+        tr("Disable desktop file stacks"));
+    const QCommandLineOption toggleStacksOpt(
+        QStringLiteral("toggle-stacks"),
+        tr("Toggle desktop file stacks"));
+    const QCommandLineOption stackGroupByOpt(
+        QStringLiteral("stack-group-by"),
+        tr("Set stack grouping mode (kind|date-modified|date-created|tags)"),
+        tr("MODE"));
     const QCommandLineOption exclusionRectsOpt(
         QStringLiteral("set-exclusion-rects"),
         tr("Override runtime exclusion rectangles (x,y,w,h;...; empty clears; optionally with --screen)"),
@@ -346,6 +363,11 @@ bool Application::parseCommandLineArgs() {
         hideOpt,
         toggleOpt,
         cleanUpOpt,
+        cleanUpByOpt,
+        stacksOnOpt,
+        stacksOffOpt,
+        toggleStacksOpt,
+        stackGroupByOpt,
         exclusionRectsOpt,
         reloadOpt,
         screenOpt,
@@ -394,6 +416,21 @@ bool Application::parseCommandLineArgs() {
         }
         if(parser.isSet(cleanUpOpt)) {
             iface.call(QStringLiteral("cleanUp"), targetScreen);
+        }
+        if(parser.isSet(cleanUpByOpt)) {
+            iface.call(QStringLiteral("cleanUpBy"), targetScreen, parser.value(cleanUpByOpt));
+        }
+        if(parser.isSet(stackGroupByOpt)) {
+            iface.call(QStringLiteral("setStackGroupBy"), parser.value(stackGroupByOpt));
+        }
+        if(parser.isSet(stacksOnOpt)) {
+            iface.call(QStringLiteral("setStacksEnabled"), true);
+        }
+        else if(parser.isSet(stacksOffOpt)) {
+            iface.call(QStringLiteral("setStacksEnabled"), false);
+        }
+        else if(parser.isSet(toggleStacksOpt)) {
+            iface.call(QStringLiteral("toggleStacks"));
         }
         if(parser.isSet(exclusionRectsOpt)) {
             iface.call(QStringLiteral("setExclusionRects"), targetScreen, parser.value(exclusionRectsOpt));
@@ -446,6 +483,11 @@ bool Application::parseCommandLineArgs() {
                              && !parser.isSet(hideOpt)
                              && !parser.isSet(toggleOpt)
                              && !parser.isSet(cleanUpOpt)
+                             && !parser.isSet(cleanUpByOpt)
+                             && !parser.isSet(stacksOnOpt)
+                             && !parser.isSet(stacksOffOpt)
+                             && !parser.isSet(toggleStacksOpt)
+                             && !parser.isSet(stackGroupByOpt)
                              && !daemonMode_;
 
     bool keepRunning = false;
@@ -468,8 +510,24 @@ bool Application::parseCommandLineArgs() {
         toggleDesktopItems(targetScreen);
     }
 
+    if(parser.isSet(stackGroupByOpt)) {
+        setStackGroupBy(parser.value(stackGroupByOpt));
+    }
+    if(parser.isSet(stacksOnOpt)) {
+        setStacksEnabled(true);
+    }
+    else if(parser.isSet(stacksOffOpt)) {
+        setStacksEnabled(false);
+    }
+    else if(parser.isSet(toggleStacksOpt)) {
+        toggleStacks();
+    }
+
     if(parser.isSet(cleanUpOpt)) {
         cleanUp(targetScreen);
+    }
+    if(parser.isSet(cleanUpByOpt)) {
+        cleanUpBy(targetScreen, parser.value(cleanUpByOpt));
     }
 
     if(wantsPreferences) {
@@ -669,6 +727,41 @@ void Application::cleanUp(const QString& screenName) {
     for(DesktopWindow* win : targets) {
         win->cleanUpIcons();
     }
+}
+
+void Application::cleanUpBy(const QString& screenName, const QString& criterion) {
+    const auto parsed = StackClassifier::cleanUpCriterionFromString(criterion);
+    if(!parsed.has_value()) {
+        qWarning("noctalia-desktop: unknown cleanUpBy criterion: %s", qPrintable(criterion));
+        return;
+    }
+    const auto targets = targetWindowsForScreen(screenName);
+    for(DesktopWindow* win : targets) {
+        win->cleanUpIconsBy(*parsed);
+    }
+}
+
+void Application::setStacksEnabled(bool enabled) {
+    if(settings_.useStacks() == enabled) {
+        return;
+    }
+    settings_.setUseStacks(enabled);
+    settings_.save();
+    updateDesktopsFromSettings(false);
+}
+
+void Application::toggleStacks() {
+    setStacksEnabled(!settings_.useStacks());
+}
+
+void Application::setStackGroupBy(const QString& groupBy) {
+    const StackGroupBy parsed = StackClassifier::stackGroupByFromString(groupBy);
+    if(settings_.stackGroupBy() == parsed) {
+        return;
+    }
+    settings_.setStackGroupBy(parsed);
+    settings_.save();
+    updateDesktopsFromSettings(false);
 }
 
 void Application::setExclusionRects(const QString& screenName, const QString& rectsSpec) {

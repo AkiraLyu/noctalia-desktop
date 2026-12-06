@@ -12,10 +12,12 @@
 
 #include "thememanager.h"
 
+#include <QHash>
 #include <QPersistentModelIndex>
 #include <QPoint>
 #include <QRectF>
 #include <QSize>
+#include <QString>
 #include <QStringList>
 #include <QVector>
 
@@ -48,6 +50,13 @@ public:
     void setDimHiddenFiles(bool dim);
     bool dimHiddenFiles() const { return dimHiddenFiles_; }
 
+    // Clears cached thumbnail opacity flags and tight non-transparent hit bounds.
+    void invalidateIconCaches();
+    void invalidateIconCacheForFile(const QString& fileName);
+
+    // Draws a compact rounded pill badge showing a multi-item count (stacks & multi-icon drag).
+    void drawCountBadge(QPainter* painter, const QRectF& plateRect, int count, bool selected) const;
+
     // Computes canonical cell grid size based on iconSize, font, margins, and maxTextLines.
     QSize computeCellSize(const QFont& font) const;
 
@@ -55,8 +64,33 @@ public:
     QRectF labelBoundingRect(const QRect& visualRect, const QFont& font, const QModelIndex& index) const;
     bool isPointOnLabel(const QRect& visualRect, const QFont& font, const QModelIndex& index, const QPoint& pos) const;
 
+    // Visual hit-testing for overlapping Free Placement icons:
+    // strictPass=true checks the tight non-transparent icon bounds + individual label line pills
+    // so partially exposed icons beneath transparent margins stay clickable;
+    // strictPass=false widens to the full rounded icon backing plate & narrow icon-label seam.
+    bool isPointOnItem(
+        const QRect& visualRect,
+        const QFont& font,
+        const QModelIndex& index,
+        const QPoint& pos,
+        bool strictPass = true) const;
+    bool intersectsMarquee(
+        const QRect& visualRect,
+        const QFont& font,
+        const QModelIndex& index,
+        const QRect& marqueeRect) const;
+
     QSize sizeHint(const QStyleOptionViewItem& option, const QModelIndex& index) const override;
     void paint(QPainter* painter, const QStyleOptionViewItem& option, const QModelIndex& index) const override;
+
+    // Draws the clickable macOS-style collapse header card in the reserved slot of an expanded stack.
+    void paintExpandedStackHeader(
+        QPainter* painter,
+        const QRect& cellRect,
+        const QFont& font,
+        const QString& title,
+        int count,
+        bool hovered) const;
 
     QWidget* createEditor(QWidget* parent, const QStyleOptionViewItem& option, const QModelIndex& index) const override;
     void setEditorData(QWidget* editor, const QModelIndex& index) const override;
@@ -79,10 +113,35 @@ private:
     };
 
     ItemLayout computeItemLayout(const QRectF& cellRect, const QFont& font, const QString& text) const;
+    void computeIconRects(const QRectF& cellRect, QRectF& iconPlateRect, QRectF& iconRect, qreal& textTop) const;
+    QRectF computeTightIconRect(const QRectF& iconRect, const QModelIndex& index) const;
+    bool isOpaqueCardCached(const QPixmap& pixmap, const QString& fileKey, quint64 mtime, quint64 fileSize) const;
+    void ensureCacheIconSize(const QSize& iconSz) const;
     void drawSymlinkBadge(QPainter* painter, const QRectF& iconRect) const;
     void drawUntrustedBadge(QPainter* painter, const QRectF& iconRect) const;
+    void drawStackCountBadge(QPainter* painter, const QRectF& plateRect, int count, bool selected) const;
+    void drawCollapsedStackFan(
+        QPainter* painter,
+        const QRectF& iconRect,
+        const QVariantList& previewIcons,
+        const QIcon& fallbackIcon,
+        qreal dpr,
+        QIcon::Mode iconMode) const;
     void drawSelectedPill(QPainter* painter, const QVector<WrappedLine>& lines, const QColor& fillColor) const;
     void drawShadowedText(QPainter* painter, const QVector<WrappedLine>& lines, const QFont& font) const;
+
+    struct CachedTightBounds {
+        quint64 mtime = 0;
+        quint64 fileSize = 0;
+        QRectF relRect; // Relative to iconRect.topLeft()
+    };
+
+    struct CachedOpaqueFlag {
+        quint64 mtime = 0;
+        quint64 fileSize = 0;
+        QSize pixmapSize;
+        bool opaque = false;
+    };
 
     DesktopTheme theme_;
     int maxTextLines_;
@@ -90,6 +149,11 @@ private:
     bool showSymlinkBadge_;
     bool dimHiddenFiles_;
     mutable QPersistentModelIndex editingIndex_;
+    mutable QSize cachedIconSize_;
+    mutable QHash<QString, CachedTightBounds> tightBoundsByFile_;
+    mutable QHash<qint64, QRectF> tightBoundsByKey_;
+    mutable QHash<QString, CachedOpaqueFlag> opaqueByFile_;
+    mutable QHash<qint64, bool> opaqueByKey_;
 };
 
 } // namespace NoctaliaDesktop

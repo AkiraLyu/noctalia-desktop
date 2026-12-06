@@ -14,6 +14,7 @@
 #include "layoutengine.h"
 #include "settings.h"
 #include "shellbridge.h"
+#include "stackmodel.h"
 #include "surface.h"
 #include "xdgdir.h"
 
@@ -117,6 +118,17 @@ DesktopPreferencesDialog::DesktopPreferencesDialog(QWidget* parent, Qt::WindowFl
     connect(ui_.arrangeMode, &QComboBox::currentIndexChanged, this, &DesktopPreferencesDialog::onArrangeModeChanged);
 
     ui_.allSticky->setChecked(settings.allSticky());
+
+    ui_.useStacks->setChecked(settings.useStacks());
+    ui_.stackGroupBy->addItem(tr("Kind (Images, PDFs, Documents, Apps...)"), static_cast<int>(StackGroupBy::Kind));
+    ui_.stackGroupBy->addItem(tr("Date Modified"), static_cast<int>(StackGroupBy::DateModified));
+    ui_.stackGroupBy->addItem(tr("Date Created"), static_cast<int>(StackGroupBy::DateCreated));
+    ui_.stackGroupBy->addItem(tr("Tags (user.xdg.tags)"), static_cast<int>(StackGroupBy::Tags));
+    const int stackIdx = ui_.stackGroupBy->findData(static_cast<int>(settings.stackGroupBy()));
+    ui_.stackGroupBy->setCurrentIndex(stackIdx >= 0 ? stackIdx : 0);
+    connect(ui_.useStacks, &QCheckBox::toggled, this, [this](bool) {
+        onArrangeModeChanged(ui_.arrangeMode->currentIndex());
+    });
     onArrangeModeChanged(ui_.arrangeMode->currentIndex());
 
     ui_.hMargin->setValue(settings.desktopCellMargins().width());
@@ -170,7 +182,7 @@ DesktopPreferencesDialog::DesktopPreferencesDialog(QWidget* parent, Qt::WindowFl
     ui_.showNoctaliaMenuActions->setChecked(settings.showNoctaliaMenuActions());
 
     // Allow long combo box descriptions to shrink cleanly when narrowing the dialog.
-    for(QComboBox* box : {ui_.layoutAnchor, ui_.arrangeMode, ui_.surfaceLayer, ui_.keyboardFocus}) {
+    for(QComboBox* box : {ui_.layoutAnchor, ui_.arrangeMode, ui_.stackGroupBy, ui_.surfaceLayer, ui_.keyboardFocus}) {
         box->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
         box->setMinimumContentsLength(16);
     }
@@ -355,8 +367,11 @@ void DesktopPreferencesDialog::lockMargins(bool lock) {
 }
 
 void DesktopPreferencesDialog::onArrangeModeChanged(int index) {
+    const bool stacksOn = ui_.useStacks->isChecked();
     const auto mode = static_cast<ArrangeMode>(ui_.arrangeMode->itemData(index).toInt());
-    ui_.allSticky->setEnabled(mode != ArrangeMode::KeepSorted);
+    ui_.arrangeMode->setEnabled(!stacksOn);
+    ui_.allSticky->setEnabled(!stacksOn && mode != ArrangeMode::KeepSorted);
+    ui_.stackGroupBy->setEnabled(stacksOn);
 }
 
 void DesktopPreferencesDialog::updateThemeControlStates() {
@@ -426,6 +441,8 @@ void DesktopPreferencesDialog::applySettings() {
     settings.setLayoutAnchor(static_cast<LayoutAnchor>(ui_.layoutAnchor->currentData().toInt()));
     settings.setArrangeMode(static_cast<ArrangeMode>(ui_.arrangeMode->currentData().toInt()));
     settings.setAllSticky(ui_.allSticky->isChecked());
+    settings.setUseStacks(ui_.useStacks->isChecked());
+    settings.setStackGroupBy(static_cast<StackGroupBy>(ui_.stackGroupBy->currentData().toInt()));
     settings.setDesktopCellMargins(QSize(ui_.hMargin->value(), ui_.vMargin->value()));
     settings.setWorkAreaMargins(QMargins(
         ui_.leftMargin->value(),

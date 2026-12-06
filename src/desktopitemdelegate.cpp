@@ -9,6 +9,8 @@
 
 #include "desktopitemdelegate.h"
 
+#include "stackproxymodel.h"
+
 #include <QAbstractItemView>
 #include <QFontMetricsF>
 #include <QIcon>
@@ -86,10 +88,88 @@ DesktopItemDelegate::DesktopItemDelegate(QAbstractItemView* view, QObject* paren
       showUntrustedBadge_(false),
       showSymlinkBadge_(true),
       dimHiddenFiles_(true),
-      editingIndex_() {
+      editingIndex_(),
+      cachedIconSize_(),
+      tightBoundsByFile_(),
+      tightBoundsByKey_(),
+      opaqueByFile_(),
+      opaqueByKey_() {
 }
 
 DesktopItemDelegate::~DesktopItemDelegate() = default;
+
+void DesktopItemDelegate::invalidateIconCaches() {
+    tightBoundsByFile_.clear();
+    tightBoundsByKey_.clear();
+    opaqueByFile_.clear();
+    opaqueByKey_.clear();
+}
+
+void DesktopItemDelegate::invalidateIconCacheForFile(const QString& fileName) {
+    if(fileName.isEmpty()) {
+        return;
+    }
+    tightBoundsByFile_.remove(fileName);
+    opaqueByFile_.remove(fileName);
+}
+
+void DesktopItemDelegate::ensureCacheIconSize(const QSize& iconSz) const {
+    if(cachedIconSize_ != iconSz) {
+        cachedIconSize_ = iconSz;
+        tightBoundsByFile_.clear();
+        tightBoundsByKey_.clear();
+        opaqueByFile_.clear();
+        opaqueByKey_.clear();
+    }
+}
+
+void DesktopItemDelegate::drawCountBadge(
+    QPainter* painter,
+    const QRectF& plateRect,
+    int count,
+    bool selected) const {
+    drawStackCountBadge(painter, plateRect, count, selected);
+}
+
+bool DesktopItemDelegate::isOpaqueCardCached(
+    const QPixmap& pixmap,
+    const QString& fileKey,
+    quint64 mtime,
+    quint64 fileSize) const {
+    if(pixmap.isNull() || pixmap.width() < 24 || pixmap.height() < 24) {
+        return false;
+    }
+    const QSize iconSz = iconSize().isValid() ? iconSize() : QSize(64, 64);
+    ensureCacheIconSize(iconSz);
+
+    if(!fileKey.isEmpty()) {
+        const auto it = opaqueByFile_.constFind(fileKey);
+        if(it != opaqueByFile_.cend()
+           && it->mtime == mtime
+           && it->fileSize == fileSize
+           && it->pixmapSize == pixmap.size()) {
+            return it->opaque;
+        }
+        const bool opaque = isOpaqueThumbnailCard(pixmap);
+        if(opaqueByFile_.size() >= 512) {
+            opaqueByFile_.clear();
+        }
+        opaqueByFile_.insert(fileKey, CachedOpaqueFlag{mtime, fileSize, pixmap.size(), opaque});
+        return opaque;
+    }
+
+    const qint64 key = pixmap.cacheKey();
+    const auto it = opaqueByKey_.constFind(key);
+    if(it != opaqueByKey_.cend()) {
+        return it.value();
+    }
+    const bool opaque = isOpaqueThumbnailCard(pixmap);
+    if(opaqueByKey_.size() >= 256) {
+        opaqueByKey_.clear();
+    }
+    opaqueByKey_.insert(key, opaque);
+    return opaque;
+}
 
 void DesktopItemDelegate::setTheme(const DesktopTheme& theme) {
     theme_ = theme;
@@ -132,6 +212,33 @@ QSize DesktopItemDelegate::computeCellSize(const QFont& font) const {
     return QSize(cellW, cellH);
 }
 
+void DesktopItemDelegate::computeIconRects(
+    const QRectF& cellRect,
+    QRectF& iconPlateRect,
+    QRectF& iconRect,
+    qreal& textTop) const {
+    const QSize iconSz = iconSize().isValid() ? iconSize() : QSize(64, 64);
+    const QSize margins = getMargins();
+    const int padX = platePadXForIcon(iconSz.width());
+    const int padY = platePadYForIcon(iconSz.height());
+    const qreal plateW = iconSz.width() + 2 * padX;
+    const qreal plateH = iconSz.height() + 2 * padY;
+
+    iconPlateRect = QRectF(
+        cellRect.left() + (cellRect.width() - plateW) * 0.5,
+        cellRect.top() + margins.height(),
+        plateW,
+        plateH);
+
+    iconRect = QRectF(
+        iconPlateRect.left() + padX,
+        iconPlateRect.top() + padY,
+        iconSz.width(),
+        iconSz.height());
+
+    textTop = iconPlateRect.bottom() + kIconTextGap;
+}
+
 DesktopItemDelegate::ItemLayout DesktopItemDelegate::computeItemLayout(
     const QRectF& cellRect,
     const QFont& font,
@@ -140,26 +247,11 @@ DesktopItemDelegate::ItemLayout DesktopItemDelegate::computeItemLayout(
     ItemLayout layout;
     const QSize iconSz = iconSize().isValid() ? iconSize() : QSize(64, 64);
     const QSize margins = getMargins();
-    const int padX = platePadXForIcon(iconSz.width());
-    const int padY = platePadYForIcon(iconSz.height());
-    const qreal plateW = iconSz.width() + 2 * padX;
-    const qreal plateH = iconSz.height() + 2 * padY;
-
+    qreal textTop = 0.0;
     layout.plateRadius = plateRadiusForIcon(iconSz.width());
-    layout.iconPlateRect = QRectF(
-        cellRect.left() + (cellRect.width() - plateW) * 0.5,
-        cellRect.top() + margins.height(),
-        plateW,
-        plateH);
-
-    layout.iconRect = QRectF(
-        layout.iconPlateRect.left() + padX,
-        layout.iconPlateRect.top() + padY,
-        iconSz.width(),
-        iconSz.height());
+    computeIconRects(cellRect, layout.iconPlateRect, layout.iconRect, textTop);
 
     const qreal maxTextW = std::max<qreal>(24.0, cellRect.width() - 2.0 * (margins.width() + kPillPadX));
-    const qreal textTop = layout.iconPlateRect.bottom() + kIconTextGap;
     const QFontMetricsF fm(font);
     const qreal lineH = std::ceil(fm.height());
     layout.textAreaRect = QRectF(
@@ -242,6 +334,206 @@ bool DesktopItemDelegate::isPointOnLabel(
     return !box.isNull() && box.contains(QPointF(pos));
 }
 
+QRectF DesktopItemDelegate::computeTightIconRect(const QRectF& iconRect, const QModelIndex& index) const {
+    if(!index.isValid() || iconRect.isEmpty()) {
+        return iconRect;
+    }
+    const QSize iconSz = iconSize().isValid() ? iconSize() : QSize(64, 64);
+    ensureCacheIconSize(iconSz);
+
+    const auto fileInfo = index.data(Fm::FolderModel::FileInfoRole).value<std::shared_ptr<const Fm::FileInfo>>();
+    const QString fileKey = fileInfo ? QString::fromStdString(fileInfo->name()) : QString();
+    const quint64 mtime = fileInfo ? fileInfo->mtime() : 0;
+    const quint64 fileSize = fileInfo ? fileInfo->size() : 0;
+
+    if(!fileKey.isEmpty()) {
+        const auto it = tightBoundsByFile_.constFind(fileKey);
+        if(it != tightBoundsByFile_.cend() && it->mtime == mtime && it->fileSize == fileSize) {
+            return it->relRect.translated(iconRect.topLeft());
+        }
+    }
+
+    const QIcon icon = index.data(Qt::DecorationRole).value<QIcon>();
+    if(icon.isNull()) {
+        return iconRect;
+    }
+    const QPixmap pm = icon.pixmap(iconSz, 1.0, QIcon::Normal, QIcon::Off);
+    if(pm.isNull()) {
+        return iconRect;
+    }
+
+    const qint64 pmKey = pm.cacheKey();
+    if(fileKey.isEmpty()) {
+        const auto kIt = tightBoundsByKey_.constFind(pmKey);
+        if(kIt != tightBoundsByKey_.cend()) {
+            return kIt.value().translated(iconRect.topLeft());
+        }
+    }
+
+    QSizeF drawSz = QSizeF(pm.size()) / pm.devicePixelRatioF();
+    if(drawSz.width() > iconRect.width() || drawSz.height() > iconRect.height()) {
+        drawSz.scale(iconRect.size(), Qt::KeepAspectRatio);
+    }
+    const QRectF relTarget(
+        (iconRect.width() - drawSz.width()) * 0.5,
+        (iconRect.height() - drawSz.height()) * 0.5,
+        drawSz.width(),
+        drawSz.height());
+    const QRectF relClip(-2.0, -2.0, iconRect.width() + 4.0, iconRect.height() + 4.0);
+
+    QRectF relResult = relTarget;
+    const QImage img = pm.toImage();
+    if(img.isNull() || !img.hasAlphaChannel()) {
+        relResult = relTarget.adjusted(-1.5, -1.5, 1.5, 1.5).intersected(relClip);
+    }
+    else {
+        const int w = img.width();
+        const int h = img.height();
+        int minX = w;
+        int minY = h;
+        int maxX = -1;
+        int maxY = -1;
+        constexpr int kAlphaThreshold = 24;
+        const bool fastArgb = (img.format() == QImage::Format_ARGB32
+                               || img.format() == QImage::Format_ARGB32_Premultiplied);
+        for(int y = 0; y < h; ++y) {
+            if(fastArgb) {
+                const QRgb* scan = reinterpret_cast<const QRgb*>(img.constScanLine(y));
+                for(int x = 0; x < w; ++x) {
+                    if(qAlpha(scan[x]) > kAlphaThreshold) {
+                        minX = std::min(minX, x);
+                        maxX = std::max(maxX, x);
+                        minY = std::min(minY, y);
+                        maxY = std::max(maxY, y);
+                    }
+                }
+            }
+            else {
+                for(int x = 0; x < w; ++x) {
+                    if(qAlpha(img.pixel(x, y)) > kAlphaThreshold) {
+                        minX = std::min(minX, x);
+                        maxX = std::max(maxX, x);
+                        minY = std::min(minY, y);
+                        maxY = std::max(maxY, y);
+                    }
+                }
+            }
+        }
+        if(maxX >= minX && maxY >= minY && w > 0 && h > 0) {
+            const qreal sx = relTarget.width() / static_cast<qreal>(w);
+            const qreal sy = relTarget.height() / static_cast<qreal>(h);
+            const QRectF tight(
+                relTarget.left() + minX * sx,
+                relTarget.top() + minY * sy,
+                (maxX - minX + 1) * sx,
+                (maxY - minY + 1) * sy);
+            relResult = tight.adjusted(-1.5, -1.5, 1.5, 1.5).intersected(relClip);
+        }
+    }
+
+    if(!fileKey.isEmpty()) {
+        if(tightBoundsByFile_.size() >= 512) {
+            tightBoundsByFile_.clear();
+        }
+        tightBoundsByFile_.insert(fileKey, CachedTightBounds{mtime, fileSize, relResult});
+    }
+    else {
+        if(tightBoundsByKey_.size() >= 256) {
+            tightBoundsByKey_.clear();
+        }
+        tightBoundsByKey_.insert(pmKey, relResult);
+    }
+
+    return relResult.translated(iconRect.topLeft());
+}
+
+bool DesktopItemDelegate::isPointOnItem(
+    const QRect& visualRect,
+    const QFont& font,
+    const QModelIndex& index,
+    const QPoint& pos,
+    bool strictPass) const {
+    if(!index.isValid() || !visualRect.contains(pos)) {
+        return false;
+    }
+
+    // Fast path: avoid QTextLayout wrapping when the pointer is strictly inside the icon band.
+    QRectF iconPlateRect;
+    QRectF iconRect;
+    qreal textTop = 0.0;
+    computeIconRects(QRectF(visualRect), iconPlateRect, iconRect, textTop);
+    const QPointF pt(pos);
+
+    if(pt.y() < textTop - kPillPadY) {
+        if(strictPass) {
+            if(!iconRect.adjusted(-2.0, -2.0, 2.0, 2.0).contains(pt)) {
+                return false;
+            }
+            return computeTightIconRect(iconRect, index).contains(pt);
+        }
+        if(iconPlateRect.contains(pt)) {
+            return true;
+        }
+        if(pt.y() < iconPlateRect.bottom()) {
+            return false;
+        }
+    }
+
+    const QString text = index.data(Qt::DisplayRole).toString();
+    const ItemLayout layout = computeItemLayout(QRectF(visualRect), font, text);
+
+    for(const WrappedLine& line : layout.lines) {
+        const QRectF pill = line.rect.adjusted(-kPillPadX, -kPillPadY, kPillPadX, kPillPadY);
+        if(pill.contains(pt)) {
+            return true;
+        }
+    }
+
+    if(strictPass) {
+        return false;
+    }
+
+    if(!layout.lines.isEmpty()) {
+        const QRectF firstPill = layout.lines.constFirst().rect.adjusted(-kPillPadX, -kPillPadY, kPillPadX, kPillPadY);
+        const qreal bridgeLeft = std::max(layout.iconPlateRect.left(), firstPill.left());
+        const qreal bridgeRight = std::min(layout.iconPlateRect.right(), firstPill.right());
+        if(bridgeRight > bridgeLeft) {
+            const QRectF bridge(
+                bridgeLeft,
+                layout.iconPlateRect.bottom(),
+                bridgeRight - bridgeLeft,
+                std::max<qreal>(0.0, firstPill.top() - layout.iconPlateRect.bottom()));
+            if(bridge.contains(pt)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+bool DesktopItemDelegate::intersectsMarquee(
+    const QRect& visualRect,
+    const QFont& font,
+    const QModelIndex& index,
+    const QRect& marqueeRect) const {
+    if(!index.isValid() || marqueeRect.isEmpty() || !visualRect.intersects(marqueeRect)) {
+        return false;
+    }
+    const QString text = index.data(Qt::DisplayRole).toString();
+    const ItemLayout layout = computeItemLayout(QRectF(visualRect), font, text);
+    const QRectF mr(marqueeRect);
+
+    for(const WrappedLine& line : layout.lines) {
+        if(line.rect.adjusted(-kPillPadX, -kPillPadY, kPillPadX, kPillPadY).intersects(mr)) {
+            return true;
+        }
+    }
+    if(layout.iconRect.adjusted(-2.0, -2.0, 2.0, 2.0).intersects(mr)) {
+        return computeTightIconRect(layout.iconRect, index).intersects(mr);
+    }
+    return false;
+}
+
 QSize DesktopItemDelegate::sizeHint(const QStyleOptionViewItem& option, const QModelIndex& /*index*/) const {
     if(itemSize().isValid() && !itemSize().isEmpty()) {
         return itemSize();
@@ -317,6 +609,225 @@ void DesktopItemDelegate::drawUntrustedBadge(QPainter* painter, const QRectF& ic
     painter->setFont(f);
     painter->setPen(Qt::white);
     painter->drawText(badgeRect, Qt::AlignCenter, QStringLiteral("!"));
+    painter->restore();
+}
+
+void DesktopItemDelegate::drawStackCountBadge(
+    QPainter* painter,
+    const QRectF& plateRect,
+    int count,
+    bool selected) const {
+    if(count <= 1) {
+        return;
+    }
+    const QString text = (count > 99) ? QStringLiteral("99+") : QString::number(count);
+    const qreal badgeH = std::clamp(plateRect.height() * 0.24, 15.0, 20.0);
+
+    painter->save();
+    painter->setRenderHint(QPainter::Antialiasing, true);
+    QFont f = painter->font();
+    f.setBold(true);
+    f.setPixelSize(std::max(9, static_cast<int>(std::round(badgeH * 0.62))));
+    painter->setFont(f);
+
+    const QFontMetricsF fm(f);
+    const qreal badgeW = std::max(badgeH, std::ceil(fm.horizontalAdvance(text)) + badgeH * 0.58);
+    const QRectF badgeRect(
+        plateRect.right() - badgeW - 1.5,
+        plateRect.top() + 1.5,
+        badgeW,
+        badgeH);
+    const qreal radius = badgeH * 0.5;
+
+    painter->setPen(Qt::NoPen);
+    painter->setBrush(QColor(0, 0, 0, 75));
+    painter->drawRoundedRect(badgeRect.translated(0.0, 1.0), radius, radius);
+
+    if(selected) {
+        painter->setBrush(theme_.accentColor);
+        painter->setPen(QPen(QColor(255, 255, 255, 220), 1.0));
+        painter->drawRoundedRect(badgeRect, radius, radius);
+        painter->setPen(theme_.onAccentColor);
+    }
+    else {
+        const QColor fill = theme_.isDark ? QColor(28, 32, 42, 218) : QColor(24, 28, 36, 198);
+        painter->setBrush(fill);
+        painter->setPen(QPen(QColor(255, 255, 255, 195), 0.9));
+        painter->drawRoundedRect(badgeRect, radius, radius);
+        painter->setPen(Qt::white);
+    }
+    painter->drawText(badgeRect, Qt::AlignCenter, text);
+    painter->restore();
+}
+
+void DesktopItemDelegate::drawCollapsedStackFan(
+    QPainter* painter,
+    const QRectF& iconRect,
+    const QVariantList& previewIcons,
+    const QIcon& fallbackIcon,
+    qreal dpr,
+    QIcon::Mode iconMode) const {
+
+    QVector<QIcon> icons;
+    icons.reserve(3);
+    for(const QVariant& v : previewIcons) {
+        const QIcon ic = v.value<QIcon>();
+        if(!ic.isNull()) {
+            icons.push_back(ic);
+        }
+        if(icons.size() >= 3) {
+            break;
+        }
+    }
+    if(icons.isEmpty() && !fallbackIcon.isNull()) {
+        icons.push_back(fallbackIcon);
+    }
+
+    const int layerCount = std::clamp(static_cast<int>(icons.size()), 1, 3);
+    const qreal scale = iconRect.width() / 64.0;
+    const QSizeF cardSz(iconRect.width() * 0.80, iconRect.height() * 0.80);
+    const QPointF center = iconRect.center() + QPointF(0.0, 1.5 * scale);
+    const QSize pixReq(
+        std::max(16, static_cast<int>(std::ceil(cardSz.width()))),
+        std::max(16, static_cast<int>(std::ceil(cardSz.height()))));
+
+    struct FanLayer {
+        qreal angleDeg;
+        qreal dx;
+        qreal dy;
+        qreal opacity;
+    };
+    static constexpr FanLayer kLayers[3] = {
+        {0.0, 0.0, 0.0, 1.0},       // front cover
+        {6.5, 3.6, -1.8, 0.92},     // middle card peeking right
+        {-7.5, -3.8, -3.0, 0.84}    // deepest card peeking left
+    };
+
+    const qreal cardRadius = std::clamp(cardSz.width() * 0.14, 4.0, 9.0);
+    const QColor glassFill = theme_.isDark ? QColor(42, 46, 58, 224) : QColor(248, 250, 254, 232);
+    const QColor glassBorder = theme_.isDark ? QColor(255, 255, 255, 92) : QColor(0, 0, 0, 56);
+
+    for(int i = layerCount - 1; i >= 0; --i) {
+        const FanLayer& layer = kLayers[i];
+        const QPixmap pm = icons[i].pixmap(pixReq, dpr, iconMode, QIcon::Off);
+        const bool isThumb = !pm.isNull() && isOpaqueCardCached(pm, QString(), 0, 0);
+
+        QRectF cardRect(-cardSz.width() * 0.5, -cardSz.height() * 0.5, cardSz.width(), cardSz.height());
+        if(isThumb) {
+            QSizeF fitted = QSizeF(pm.size()) / pm.devicePixelRatioF();
+            fitted.scale(cardSz, Qt::KeepAspectRatio);
+            const qreal minSide = cardSz.width() * 0.52;
+            fitted.setWidth(std::max(fitted.width(), minSide));
+            fitted.setHeight(std::max(fitted.height(), minSide));
+            cardRect = QRectF(-fitted.width() * 0.5, -fitted.height() * 0.5, fitted.width(), fitted.height());
+        }
+
+        painter->save();
+        painter->setOpacity(painter->opacity() * layer.opacity);
+        painter->translate(center.x() + layer.dx * scale, center.y() + layer.dy * scale);
+        painter->rotate(layer.angleDeg);
+
+        // Soft grounding shadow per card
+        painter->setPen(Qt::NoPen);
+        painter->setBrush(QColor(0, 0, 0, i == 0 ? 78 : 54));
+        painter->drawRoundedRect(
+            cardRect.translated(0.0, (i == 0 ? 2.2 : 1.5) * scale).adjusted(-1.0, -1.0, 1.0, 1.0),
+            cardRadius,
+            cardRadius);
+
+        if(isThumb) {
+            painter->setBrush(Qt::white);
+            painter->setPen(QPen(QColor(0, 0, 0, 48), 0.75));
+            painter->drawRoundedRect(cardRect.adjusted(-1.5, -1.5, 1.5, 1.5), 3.0, 3.0);
+            painter->drawPixmap(cardRect, pm, QRectF(pm.rect()));
+        }
+        else {
+            painter->setBrush(glassFill);
+            painter->setPen(QPen(glassBorder, 1.0));
+            painter->drawRoundedRect(cardRect, cardRadius, cardRadius);
+            if(!pm.isNull()) {
+                const qreal inset = std::max<qreal>(3.0, cardSz.width() * 0.14);
+                const QRectF inner = cardRect.adjusted(inset, inset, -inset, -inset);
+                QSizeF drawSz = QSizeF(pm.size()) / pm.devicePixelRatioF();
+                drawSz.scale(inner.size(), Qt::KeepAspectRatio);
+                const QRectF dst(
+                    inner.center().x() - drawSz.width() * 0.5,
+                    inner.center().y() - drawSz.height() * 0.5,
+                    drawSz.width(),
+                    drawSz.height());
+                painter->drawPixmap(dst, pm, QRectF(pm.rect()));
+            }
+        }
+        painter->restore();
+    }
+}
+
+void DesktopItemDelegate::paintExpandedStackHeader(
+    QPainter* painter,
+    const QRect& cellRect,
+    const QFont& font,
+    const QString& title,
+    int count,
+    bool hovered) const {
+    if(!painter || cellRect.isEmpty()) {
+        return;
+    }
+
+    const ItemLayout layout = computeItemLayout(QRectF(cellRect), font, title);
+    painter->save();
+    painter->setRenderHint(QPainter::Antialiasing, true);
+    painter->setRenderHint(QPainter::TextAntialiasing, true);
+
+    if(hovered) {
+        painter->setBrush(theme_.iconHoverFill);
+        painter->setPen(QPen(theme_.iconSelectBorder, 1.0));
+        painter->drawRoundedRect(
+            layout.iconPlateRect.adjusted(0.5, 0.5, -0.5, -0.5),
+            layout.plateRadius,
+            layout.plateRadius);
+    }
+
+    const qreal inset = std::max<qreal>(3.0, layout.iconRect.width() * 0.08);
+    const QRectF card = layout.iconRect.adjusted(inset, inset, -inset, -inset);
+    const qreal radius = std::clamp(card.width() * 0.22, 6.0, 14.0);
+
+    // Subtle fanned back sheet edge hinting at collapse action
+    painter->setPen(Qt::NoPen);
+    painter->setBrush(QColor(0, 0, 0, 56));
+    painter->drawRoundedRect(card.translated(0.0, 2.0), radius, radius);
+
+    QColor backSheet = theme_.isDark ? QColor(255, 255, 255, 42) : QColor(255, 255, 255, 130);
+    painter->setBrush(backSheet);
+    painter->drawRoundedRect(card.adjusted(4.0, -3.0, -4.0, -card.height() * 0.65), radius * 0.6, radius * 0.6);
+
+    QColor cardBg = theme_.surfaceColor;
+    cardBg.setAlpha(hovered ? 214 : 178);
+    QColor cardBorder = hovered ? theme_.accentColor
+                                : (theme_.isDark ? QColor(255, 255, 255, 96) : QColor(0, 0, 0, 54));
+    painter->setBrush(cardBg);
+    painter->setPen(QPen(cardBorder, hovered ? 1.6 : 1.0));
+    painter->drawRoundedRect(card, radius, radius);
+
+    // Collapse chevron pointing upward (macOS Finder expanded stack header cue)
+    const qreal cw = card.width() * 0.36;
+    const qreal ch = card.height() * 0.20;
+    const QPointF mid = card.center() + QPointF(0.0, ch * 0.12);
+    QPainterPath chevron;
+    chevron.moveTo(mid.x() - cw * 0.5, mid.y() + ch * 0.45);
+    chevron.lineTo(mid.x(), mid.y() - ch * 0.55);
+    chevron.lineTo(mid.x() + cw * 0.5, mid.y() + ch * 0.45);
+
+    QColor fg = hovered ? theme_.accentColor : theme_.onSurfaceColor;
+    fg.setAlpha(235);
+    painter->setPen(QPen(fg, std::clamp(card.width() * 0.065, 2.0, 3.4), Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    painter->setBrush(Qt::NoBrush);
+    painter->drawPath(chevron);
+
+    drawStackCountBadge(painter, layout.iconPlateRect, count, hovered);
+
+    if(!layout.lines.isEmpty()) {
+        drawShadowedText(painter, layout.lines, font);
+    }
     painter->restore();
 }
 
@@ -450,44 +961,60 @@ void DesktopItemDelegate::paint(
         painter->drawRoundedRect(layout.iconPlateRect, layout.plateRadius, layout.plateRadius);
     }
 
-    // 2. Crisp HiDPI icon or thumbnail
+    // 2. Crisp HiDPI icon, thumbnail, or collapsed macOS Desktop Stack fan
+    const bool isCollapsedStack = index.data(DesktopStackProxyModel::StackIsCollapsedRole).toBool();
     const QSize iconSz = iconSize().isValid() ? iconSize() : QSize(64, 64);
     const qreal dpr = painter->device() ? painter->device()->devicePixelRatioF() : 1.0;
     const QIcon::Mode iconMode = (opt.state & QStyle::State_Enabled) ? QIcon::Normal : QIcon::Disabled;
-    QPixmap pixmap = opt.icon.pixmap(iconSz, dpr, iconMode, QIcon::Off);
 
-    if(!pixmap.isNull()) {
-        const QSizeF logicalSz = QSizeF(pixmap.size()) / pixmap.devicePixelRatioF();
-        QSizeF drawSz = logicalSz;
-        if(drawSz.width() > layout.iconRect.width() || drawSz.height() > layout.iconRect.height()) {
-            drawSz.scale(layout.iconRect.size(), Qt::KeepAspectRatio);
-        }
-        const QRectF targetRect(
-            layout.iconRect.left() + (layout.iconRect.width() - drawSz.width()) * 0.5,
-            layout.iconRect.top() + (layout.iconRect.height() - drawSz.height()) * 0.5,
-            drawSz.width(),
-            drawSz.height());
+    if(isCollapsedStack) {
+        const QVariantList previews = index.data(DesktopStackProxyModel::StackPreviewIconsRole).toList();
+        const int stackCount = index.data(DesktopStackProxyModel::StackCountRole).toInt();
+        drawCollapsedStackFan(painter, layout.iconRect, previews, opt.icon, dpr, iconMode);
+        drawStackCountBadge(painter, layout.iconPlateRect, stackCount, isSelected);
+    }
+    else {
+        QPixmap pixmap = opt.icon.pixmap(iconSz, dpr, iconMode, QIcon::Off);
 
-        const bool candidateThumbnail = fileInfo && !fileInfo->isDir() && !fileInfo->isDesktopEntry();
-        if(candidateThumbnail && isOpaqueThumbnailCard(pixmap)) {
-            // Subtle white frame & drop shadow on flat photo/document thumbnails like macOS Finder.
-            painter->save();
-            painter->setPen(Qt::NoPen);
-            painter->setBrush(QColor(0, 0, 0, 72));
-            painter->drawRoundedRect(targetRect.translated(0.0, 2.0).adjusted(-1.0, -1.0, 1.0, 1.0), 3.0, 3.0);
-            painter->setBrush(Qt::white);
-            painter->drawRect(targetRect.adjusted(-1.5, -1.5, 1.5, 1.5));
-            painter->restore();
-        }
-
-        painter->drawPixmap(targetRect, pixmap, QRectF(pixmap.rect()));
-
-        if(fileInfo) {
-            if(showSymlinkBadge_ && fileInfo->isSymlink()) {
-                drawSymlinkBadge(painter, targetRect);
+        if(!pixmap.isNull()) {
+            const QSizeF logicalSz = QSizeF(pixmap.size()) / pixmap.devicePixelRatioF();
+            QSizeF drawSz = logicalSz;
+            if(drawSz.width() > layout.iconRect.width() || drawSz.height() > layout.iconRect.height()) {
+                drawSz.scale(layout.iconRect.size(), Qt::KeepAspectRatio);
             }
-            if(showUntrustedBadge_ && fileInfo->isDesktopEntry() && !fileInfo->isTrustable()) {
-                drawUntrustedBadge(painter, targetRect);
+            const QRectF targetRect(
+                layout.iconRect.left() + (layout.iconRect.width() - drawSz.width()) * 0.5,
+                layout.iconRect.top() + (layout.iconRect.height() - drawSz.height()) * 0.5,
+                drawSz.width(),
+                drawSz.height());
+
+            const bool candidateThumbnail = fileInfo && !fileInfo->isDir() && !fileInfo->isDesktopEntry();
+            const bool isOpaqueCard = candidateThumbnail
+                                      && isOpaqueCardCached(
+                                          pixmap,
+                                          QString::fromStdString(fileInfo->name()),
+                                          fileInfo->mtime(),
+                                          fileInfo->size());
+            if(isOpaqueCard) {
+                // Subtle white frame & drop shadow on flat photo/document thumbnails like macOS Finder.
+                painter->save();
+                painter->setPen(Qt::NoPen);
+                painter->setBrush(QColor(0, 0, 0, 72));
+                painter->drawRoundedRect(targetRect.translated(0.0, 2.0).adjusted(-1.0, -1.0, 1.0, 1.0), 3.0, 3.0);
+                painter->setBrush(Qt::white);
+                painter->drawRect(targetRect.adjusted(-1.5, -1.5, 1.5, 1.5));
+                painter->restore();
+            }
+
+            painter->drawPixmap(targetRect, pixmap, QRectF(pixmap.rect()));
+
+            if(fileInfo) {
+                if(showSymlinkBadge_ && fileInfo->isSymlink()) {
+                    drawSymlinkBadge(painter, targetRect);
+                }
+                if(showUntrustedBadge_ && fileInfo->isDesktopEntry() && !fileInfo->isTrustable()) {
+                    drawUntrustedBadge(painter, targetRect);
+                }
             }
         }
     }

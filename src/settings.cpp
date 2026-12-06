@@ -145,6 +145,8 @@ Settings::Settings()
       showNoctaliaMenuActions_(true),
       layoutAnchor_(LayoutAnchor::TopRight),
       arrangeMode_(ArrangeMode::SnapToGrid),
+      useStacks_(false),
+      stackGroupBy_(StackGroupBy::Kind),
       surfaceLayer_(SurfaceLayer::Bottom),
       layerNamespace_(QStringLiteral("noctalia-desktop")),
       respectExclusiveZones_(true),
@@ -299,6 +301,9 @@ bool Settings::loadFile(const QString& filePath) {
     s.beginGroup(QStringLiteral("Layout"));
     layoutAnchor_ = layoutAnchorFromString(s.value(QStringLiteral("Anchor"), QStringLiteral("top-right")).toString());
     arrangeMode_ = arrangeModeFromString(s.value(QStringLiteral("ArrangeMode"), QStringLiteral("snap-to-grid")).toString());
+    useStacks_ = s.value(QStringLiteral("UseStacks"), false).toBool();
+    stackGroupBy_ = StackClassifier::stackGroupByFromString(
+        s.value(QStringLiteral("StackGroupBy"), QStringLiteral("kind")).toString());
     s.endGroup();
 
     s.beginGroup(QStringLiteral("Wayland"));
@@ -411,6 +416,8 @@ bool Settings::saveFile(const QString& filePath) const {
     s.beginGroup(QStringLiteral("Layout"));
     s.setValue(QStringLiteral("Anchor"), layoutAnchorToString(layoutAnchor_));
     s.setValue(QStringLiteral("ArrangeMode"), arrangeModeToString(arrangeMode_));
+    s.setValue(QStringLiteral("UseStacks"), useStacks_);
+    s.setValue(QStringLiteral("StackGroupBy"), StackClassifier::stackGroupByToString(stackGroupBy_));
     s.endGroup();
 
     s.beginGroup(QStringLiteral("Wayland"));

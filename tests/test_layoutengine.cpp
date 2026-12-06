@@ -1,10 +1,12 @@
 #include "layoutengine.h"
 
+#include <cstdint>
 #include <cstdlib>
 #include <iostream>
 #include <set>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 using NoctaliaDesktop::ArrangeMode;
@@ -172,6 +174,56 @@ void testOverflowSpillsGracefully() {
     EXPECT(!custom.contains("b")); // overflow items are not pinned
 }
 
+void testFreePlacementZOrderAndSelectionRaise() {
+    const std::vector<std::string> rows = {"a", "b", "c"};
+    std::unordered_map<std::string, std::uint64_t> zOrder;
+    std::unordered_set<std::string> selected;
+
+    // Default order matches model row order (0, 1, 2).
+    auto order = IconLayoutEngine::computeVisualOrder(rows, zOrder, selected);
+    EXPECT((order == std::vector<int>{0, 1, 2}));
+
+    // Dragging "a" (row 0) moves it above "b" and "c".
+    IconLayoutEngine::raiseInZOrder(zOrder, {"a"});
+    order = IconLayoutEngine::computeVisualOrder(rows, zOrder, selected);
+    EXPECT((order == std::vector<int>{1, 2, 0}));
+
+    // Dragging "b" (row 1) later moves "b" above "a".
+    IconLayoutEngine::raiseInZOrder(zOrder, {"b"});
+    order = IconLayoutEngine::computeVisualOrder(rows, zOrder, selected);
+    EXPECT((order == std::vector<int>{2, 0, 1}));
+
+    // Selecting "c" (bottom row 2) immediately floats it on top without mutating base zOrder.
+    const auto savedZ = zOrder;
+    selected.insert("c");
+    order = IconLayoutEngine::computeVisualOrder(rows, zOrder, selected);
+    EXPECT((order == std::vector<int>{0, 1, 2}));
+    EXPECT(zOrder == savedZ);
+
+    // Multi-selecting "c" (z=0) and "b" (z=2) puts both above unselected "a" (z=1), keeping "c" under "b".
+    selected.insert("b");
+    order = IconLayoutEngine::computeVisualOrder(rows, zOrder, selected);
+    EXPECT((order == std::vector<int>{0, 2, 1}));
+
+    // Clearing selection immediately restores original base z-order ("c" < "a" < "b").
+    selected.clear();
+    order = IconLayoutEngine::computeVisualOrder(rows, zOrder, selected);
+    EXPECT((order == std::vector<int>{2, 0, 1}));
+
+    // Compacting sparse z values preserves strict relative ordering and drops zeros.
+    std::unordered_map<std::string, std::uint64_t> sparse = {
+        {"zero", 0},
+        {"low", 10},
+        {"mid", 500},
+        {"high", 9999}
+    };
+    IconLayoutEngine::compactZOrder(sparse);
+    EXPECT(!sparse.contains("zero"));
+    EXPECT(sparse.at("low") == 1);
+    EXPECT(sparse.at("mid") == 2);
+    EXPECT(sparse.at("high") == 3);
+}
+
 } // namespace
 
 int main() {
@@ -182,6 +234,7 @@ int main() {
     testNormalizeModesAndCollisions();
     testStickyDisplacementAndPinnedBoundary();
     testOverflowSpillsGracefully();
+    testFreePlacementZOrderAndSelectionRaise();
 
     if(g_failures > 0) {
         std::cerr << g_failures << " test assertion(s) failed.\n";

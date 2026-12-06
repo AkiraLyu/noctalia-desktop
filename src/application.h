@@ -107,6 +107,10 @@ public:
     void setDesktopItemsVisible(const QString& screenName, bool visible);
     void toggleDesktopItems(const QString& screenName);
     void cleanUp(const QString& screenName);
+    void cleanUpBy(const QString& screenName, const QString& criterion);
+    void setStacksEnabled(bool enabled);
+    void toggleStacks();
+    void setStackGroupBy(const QString& groupBy);
     void setExclusionRects(const QString& screenName, const QString& rectsSpec);
     void reload();
     void openPreferences(const QString& page = QString());

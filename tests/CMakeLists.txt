@@ -35,3 +35,19 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
 endif()
 
 add_test(NAME widget_volume COMMAND test_widget_volume)
+
+add_executable(test_stacks
+    test_stacks.cpp
+)
+
+target_link_libraries(test_stacks
+    PRIVATE
+        noctalia_desktop_stack_engine
+        noctalia_desktop_layout
+)
+
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(test_stacks PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+
+add_test(NAME stacks COMMAND test_stacks)

@@ -14,6 +14,17 @@
     <method name="cleanUp">
       <arg name="screenName" type="s" direction="in"/>
     </method>
+    <method name="cleanUpBy">
+      <arg name="screenName" type="s" direction="in"/>
+      <arg name="criterion" type="s" direction="in"/>
+    </method>
+    <method name="setStacksEnabled">
+      <arg name="enabled" type="b" direction="in"/>
+    </method>
+    <method name="toggleStacks"/>
+    <method name="setStackGroupBy">
+      <arg name="groupBy" type="s" direction="in"/>
+    </method>
     <method name="setExclusionRects">
       <arg name="screenName" type="s" direction="in"/>
       <arg name="rectsSpec" type="s" direction="in"/>

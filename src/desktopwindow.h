@@ -14,12 +14,15 @@
 #include "desktopview.h"
 #include "launcher.h"
 #include "layoutengine.h"
+#include "stackmodel.h"
 #include "thememanager.h"
 #include "volumesource.h"
 
 #include <QColor>
 #include <QHash>
+#include <QItemSelection>
 #include <QPersistentModelIndex>
+#include <QPixmap>
 #include <QPoint>
 #include <QPointer>
 #include <QRect>
@@ -28,10 +31,13 @@
 #include <QStringList>
 #include <QVector>
 
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
+#include <vector>
 
 #include <gio/gio.h>
 #include <libfm-qt6/core/folder.h>
@@ -44,12 +50,12 @@ class QTimer;
 namespace Fm {
 class FolderModel;
 class FolderViewListView;
-class ProxyFolderModel;
 } // namespace Fm
 
 namespace NoctaliaDesktop {
 
 class DesktopItemDelegate;
+class DesktopStackProxyModel;
 class QuickLookDialog;
 class Settings;
 
@@ -68,6 +74,7 @@ public:
     void queueRelayout(int delayMs = 0);
     void saveItemPositions();
     void cleanUpIcons();
+    void cleanUpIconsBy(CleanUpCriterion criterion);
 
     void setItemsHidden(bool hidden);
     void toggleItemsHidden();
@@ -80,6 +87,16 @@ public:
     int screenIndex() const { return screenIndex_; }
     QString screenName() const { return screenName_; }
     QScreen* getDesktopScreen() const;
+
+    bool isFreePlacementActive() const;
+    const std::vector<int>& freeModeVisualOrder() const;
+    QModelIndex freeModeIndexAt(const QPoint& pos) const;
+    QPixmap renderFreeDragPixmap(
+        const QModelIndexList& selected,
+        const QModelIndex& primaryIdx,
+        const QPoint& pressPos,
+        QPoint* outHotSpot) const;
+    const std::unordered_map<std::string, std::uint64_t>& itemZOrder() const { return itemZOrder_; }
 
 protected:
     void prepareFolderMenu(Fm::FolderMenu* menu) override;
@@ -126,7 +143,7 @@ protected Q_SLOTS:
     void updateTrashIcon();
     void onInlineRenaming(const QString& oldName, const QString& newName);
     void onDecidingDrop(bool accepted);
-    void onDesktopSelectionChanged();
+    void onDesktopSelectionChanged(const QItemSelection& selected, const QItemSelection& deselected);
     void triggerPendingLabelRename();
 
 private:
@@ -137,12 +154,27 @@ private:
     void loadItemPositions();
     void retrieveCustomPos();
     void storeCustomPos(bool scheduleSave = true);
+    void captureUnpinnedPositionsToCustom(const LayoutConfig& cfg);
 
     void removeBottomGap();
     QRect getWorkArea(QScreen* screen) const;
     LayoutConfig buildLayoutConfig(QScreen* screen) const;
     void addDesktopActions(QMenu* menu);
-    void paintDropIndicator();
+    void addStackGroupBySubmenu(QMenu* parentMenu);
+    void showStackContextMenu(
+        const StackGroup& group,
+        bool isExpanded,
+        const std::shared_ptr<const Fm::FileInfo>& topFile = nullptr);
+    QString expandedStackHeaderAt(const QPoint& pos) const;
+    void paintExpandedStacks();
+    void invalidateFreeVisualOrder();
+    void updateViewportForRect(const QRect& rect);
+    void updateViewportForIndexes(const QModelIndexList& indexes);
+    void startFreeDrag(const QModelIndex& primaryIdx);
+    void paintFreePlacementItems(QPainter* painter, const QRegion& dirtyRegion);
+    void updateFreeMarqueeSelection(const QRect& marqueeRect);
+    void resetFreeInteractionState();
+    void paintDropIndicator(QPainter* existingPainter = nullptr);
 
     void initShortcuts();
     void applyShortcuts();
@@ -180,7 +212,7 @@ private:
     void syncInputRegion(bool force = false);
     void enforceTransparency();
 
-    Fm::ProxyFolderModel* proxyModel_;
+    DesktopStackProxyModel* proxyModel_;
     Fm::FolderModel* model_;
     std::shared_ptr<Fm::Folder> folder_;
     Fm::FolderViewListView* listView_;
@@ -205,6 +237,7 @@ private:
 
     std::unordered_map<std::string, QPoint> customItemPos_;
     std::unordered_map<std::string, QPoint> customPosStorage_;
+    std::unordered_map<std::string, std::uint64_t> itemZOrder_;
     bool positionsDirty_;
 
     QTimer* relayoutTimer_;
@@ -213,6 +246,36 @@ private:
     QTimer* trashUpdateTimer_;
     QTimer* labelRenameTimer_;
     GFileMonitor* trashMonitor_;
+
+    struct ExpandedStackVisual {
+        QString key;
+        QString title;
+        int count = 0;
+        QRect headerRect;
+        QVector<QRect> memberRects;
+    };
+
+    QVector<ExpandedStackVisual> expandedStackVisuals_;
+    QString hoveredStackHeaderKey_;
+    QString pressedStackHeaderKey_;
+    QString pendingExpandStackKey_;
+    QPoint stackPressPos_;
+
+    QPoint dragGrabOffset_;
+    bool hasDragGrabOffset_;
+
+    mutable std::vector<int> freeVisualOrderCache_;
+    mutable bool freeVisualOrderDirty_;
+    std::unordered_set<std::string> freeDraggedNames_;
+
+    QPersistentModelIndex hoveredFreeIndex_;
+    QPersistentModelIndex freeDragCandidateIndex_;
+    QPoint freePressPos_;
+    Qt::KeyboardModifiers freePressModifiers_;
+    bool freeDeferSingleSelect_;
+    bool freeMarqueeActive_;
+    QRect freeMarqueeRect_;
+    QItemSelection freeMarqueeBaseSelection_;
 
     QPersistentModelIndex pendingRenameIndex_;
     QPoint labelPressPos_;

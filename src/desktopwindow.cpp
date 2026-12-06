@@ -16,6 +16,7 @@
 #include "quicklookdialog.h"
 #include "settings.h"
 #include "shellbridge.h"
+#include "stackproxymodel.h"
 #include "surface.h"
 #include "widgettracker.h"
 #include "xdgdir.h"
@@ -25,13 +26,17 @@
 #include <QApplication>
 #include <QClipboard>
 #include <QCloseEvent>
+#include <QCollator>
+#include <QContextMenuEvent>
 #include <QCursor>
 #include <QDir>
+#include <QDrag>
 #include <QDragMoveEvent>
 #include <QDropEvent>
 #include <QEvent>
 #include <QFile>
 #include <QFileInfo>
+#include <QHelpEvent>
 #include <QIcon>
 #include <QKeyEvent>
 #include <QMenu>
@@ -39,10 +44,12 @@
 #include <QMouseEvent>
 #include <QPaintEvent>
 #include <QPainter>
+#include <QPainterPath>
 #include <QPalette>
 #include <QPointer>
 #include <QProcess>
 #include <QResizeEvent>
+#include <QRubberBand>
 #include <QScreen>
 #include <QSettings>
 #include <QShortcut>
@@ -60,10 +67,12 @@
 #include <iterator>
 #include <limits>
 #include <set>
+#include <unordered_set>
 #include <vector>
 
 #include <libfm-qt6/core/fileinfo.h>
 #include <libfm-qt6/core/fileinfojob.h>
+#include <libfm-qt6/core/mimetype.h>
 #include <libfm-qt6/filemenu.h>
 #include <libfm-qt6/fileoperation.h>
 #include <libfm-qt6/filepropsdialog.h>
@@ -79,8 +88,12 @@ namespace NoctaliaDesktop {
 namespace {
 
 constexpr const char* kShortcutMarkerKey = "X-Noctalia-Desktop-Shortcut";
+constexpr const char* kInternalDragMimeType = "application/x-noctalia-desktop-internal-drag";
 constexpr int kPositionSaveDebounceMs = 1000;
 constexpr int kTrashUpdateDebounceMs = 250;
+constexpr int kDirtyPadPx = 6;
+constexpr int kMaxFullDragPixmapExtent = 560;
+constexpr int kMaxFullDragPixmapItems = 12;
 
 QString readKeyFileString(const char* filePath, const char* key) {
     if(!filePath || !key) {
@@ -145,6 +158,7 @@ DesktopWindow::DesktopWindow(int screenIndex, const QString& screenName)
       hasAppliedInputRegion_(false),
       customItemPos_(),
       customPosStorage_(),
+      itemZOrder_(),
       positionsDirty_(false),
       relayoutTimer_(nullptr),
       selectionTimer_(nullptr),
@@ -152,6 +166,24 @@ DesktopWindow::DesktopWindow(int screenIndex, const QString& screenName)
       trashUpdateTimer_(nullptr),
       labelRenameTimer_(nullptr),
       trashMonitor_(nullptr),
+      expandedStackVisuals_(),
+      hoveredStackHeaderKey_(),
+      pressedStackHeaderKey_(),
+      pendingExpandStackKey_(),
+      stackPressPos_(),
+      dragGrabOffset_(),
+      hasDragGrabOffset_(false),
+      freeVisualOrderCache_(),
+      freeVisualOrderDirty_(true),
+      freeDraggedNames_(),
+      hoveredFreeIndex_(),
+      freeDragCandidateIndex_(),
+      freePressPos_(),
+      freePressModifiers_(Qt::NoModifier),
+      freeDeferSingleSelect_(false),
+      freeMarqueeActive_(false),
+      freeMarqueeRect_(),
+      freeMarqueeBaseSelection_(),
       pendingRenameIndex_(),
       labelPressPos_(),
       dropRect_(),
@@ -193,13 +225,18 @@ DesktopWindow::DesktopWindow(int screenIndex, const QString& screenName)
     const Settings& settings = static_cast<Application*>(qApp)->settings();
     setShadowHidden(settings.shadowHidden());
 
-    proxyModel_ = new Fm::ProxyFolderModel();
+    proxyModel_ = new DesktopStackProxyModel();
+    proxyModel_->setSpecialClassifier([this](const std::shared_ptr<const Fm::FileInfo>& info) {
+        return ItemSpecialFlags{isManagedShortcut(info), volumeForFile(info).has_value()};
+    });
     proxyModel_->setShowThumbnails(settings.showThumbnails());
     proxyModel_->setBackupAsHidden(settings.backupAsHidden());
     proxyModel_->setShowHidden(settings.desktopShowHidden());
     proxyModel_->sort(settings.desktopSortColumn(), settings.desktopSortOrder());
     proxyModel_->setFolderFirst(settings.desktopSortFolderFirst());
     proxyModel_->setHiddenLast(settings.desktopSortHiddenLast());
+    proxyModel_->setGroupBy(settings.stackGroupBy());
+    proxyModel_->setStacksEnabled(settings.useStacks());
     setModel(proxyModel_);
 
     if(selectionModel()) {
@@ -214,6 +251,16 @@ DesktopWindow::DesktopWindow(int screenIndex, const QString& screenName)
     connect(proxyModel_, &Fm::ProxyFolderModel::rowsAboutToBeRemoved, this, &DesktopWindow::onRowsAboutToBeRemoved);
     connect(proxyModel_, &Fm::ProxyFolderModel::layoutChanged, this, &DesktopWindow::onLayoutChanged);
     connect(proxyModel_, &Fm::ProxyFolderModel::sortFilterChanged, this, &DesktopWindow::onModelSortFilterChanged);
+    connect(proxyModel_, &DesktopStackProxyModel::stacksChanged, this, [this] {
+        invalidateFreeVisualOrder();
+        queueRelayout(10);
+    });
+    connect(proxyModel_, &QAbstractItemModel::modelReset, this, [this] {
+        invalidateFreeVisualOrder();
+        if(delegate_) {
+            delegate_->invalidateIconCaches();
+        }
+    });
 
     connect(this, &Fm::FolderView::inlineRenamed, this, &DesktopWindow::onInlineRenaming);
     connect(this, &Fm::FolderView::dropIsDecided, this, &DesktopWindow::onDecidingDrop);
@@ -364,8 +411,19 @@ void DesktopWindow::triggerPendingLabelRename() {
     cancelPendingLabelRename();
 }
 
-void DesktopWindow::onDesktopSelectionChanged() {
+void DesktopWindow::onDesktopSelectionChanged(
+    const QItemSelection& selected,
+    const QItemSelection& deselected) {
     cancelPendingLabelRename();
+    invalidateFreeVisualOrder();
+
+    if(isFreePlacementActive() && listView_ && listView_->viewport()) {
+        // Repaint only the affected item rectangles so selected icons immediately float
+        // on top and deselected icons drop back to their base z-order without a full-screen redraw.
+        QModelIndexList dirtyIndexes = selected.indexes();
+        dirtyIndexes.append(deselected.indexes());
+        updateViewportForIndexes(dirtyIndexes);
+    }
 
     if(quickLookDialog_ && quickLookDialog_->isVisible()) {
         const auto files = selectedFiles();
@@ -546,6 +604,11 @@ void DesktopWindow::setDesktopFolder() {
         folder_.reset();
     }
 
+    if(delegate_) {
+        delegate_->invalidateIconCaches();
+    }
+    invalidateFreeVisualOrder();
+
     const QByteArray localBytes = desktopDir.toUtf8();
     const auto path = Fm::FilePath::fromLocalPath(localBytes.constData());
     model_ = new Fm::FolderModel();
@@ -553,6 +616,14 @@ void DesktopWindow::setDesktopFolder() {
     model_->setShowFullName(false);
     folder_ = model_->folder();
 
+    connect(model_, &Fm::FolderModel::thumbnailLoaded, this, [this](const QModelIndex& srcIdx, int) {
+        if(!delegate_ || !model_ || !srcIdx.isValid()) {
+            return;
+        }
+        if(const auto info = model_->fileInfoFromIndex(srcIdx)) {
+            delegate_->invalidateIconCacheForFile(QString::fromStdString(info->name()));
+        }
+    });
     connect(folder_.get(), &Fm::Folder::startLoading, this, &DesktopWindow::onFolderStartLoading);
     connect(folder_.get(), &Fm::Folder::finishLoading, this, &DesktopWindow::onFolderFinishLoading);
 
@@ -575,10 +646,15 @@ void DesktopWindow::updateFromSettings(Settings& settings, bool allowShortcutRem
         proxyModel_->setFolderFirst(settings.desktopSortFolderFirst());
         proxyModel_->setHiddenLast(settings.desktopSortHiddenLast());
         proxyModel_->sort(settings.desktopSortColumn(), settings.desktopSortOrder());
+        proxyModel_->setGroupBy(settings.stackGroupBy());
+        proxyModel_->setStacksEnabled(settings.useStacks());
     }
 
-    listView_->setMovement(
-        settings.arrangeMode() == ArrangeMode::Free ? QListView::Free : QListView::Snap);
+    const bool freeMovement = (!settings.useStacks() && settings.arrangeMode() == ArrangeMode::Free);
+    listView_->setMovement(freeMovement ? QListView::Free : QListView::Snap);
+    if(!freeMovement) {
+        resetFreeInteractionState();
+    }
 
     fileLauncher_.setQuickExec(settings.quickExec());
     fileLauncher_.setFileManagerOverride(settings.fileManager());
@@ -593,6 +669,7 @@ void DesktopWindow::updateFromSettings(Settings& settings, bool allowShortcutRem
         delegate_->setShowSymlinkBadge(settings.showSymlinkBadge());
         delegate_->setDimHiddenFiles(settings.shadowHidden());
         delegate_->setTheme(static_cast<Application*>(qApp)->theme());
+        delegate_->invalidateIconCaches();
         syncDelegateItemSize();
     }
     if(quickLookDialog_) {
@@ -940,6 +1017,22 @@ void DesktopWindow::onFileClicked(int type, const std::shared_ptr<const Fm::File
         return;
     }
 
+    if(fileInfo && proxyModel_ && proxyModel_->stacksEnabled()) {
+        QString collapsedKey;
+        if(proxyModel_->isCollapsedStackFile(fileInfo->name(), &collapsedKey)) {
+            if(type == Fm::FolderView::ActivatedClick) {
+                proxyModel_->setStackExpanded(collapsedKey, true);
+                return;
+            }
+            if(type == Fm::FolderView::ContextMenuClick && selectedIndexes().size() <= 1) {
+                if(const auto group = proxyModel_->groupForKey(collapsedKey); group.has_value()) {
+                    showStackContextMenu(*group, false, fileInfo);
+                    return;
+                }
+            }
+        }
+    }
+
     if(fileInfo && type == Fm::FolderView::ContextMenuClick && hasSelection()) {
         if(const auto vol = volumeForFile(fileInfo); vol.has_value() && selectedIndexes().size() == 1) {
             auto* app = static_cast<Application*>(qApp);
@@ -1040,6 +1133,26 @@ void DesktopWindow::prepareFileMenu(Fm::FileMenu* menu) {
     DesktopView::prepareFileMenu(menu);
 
     const auto files = menu->files();
+    if(files.size() == 1 && proxyModel_ && proxyModel_->stacksEnabled() && files.front()) {
+        const QString stackKey = proxyModel_->stackKeyForFile(files.front()->name());
+        if(!stackKey.isEmpty() && proxyModel_->isStackExpanded(stackKey)) {
+            if(const auto group = proxyModel_->groupForKey(stackKey); group.has_value()) {
+                auto* collapseAct = new QAction(
+                    QIcon::fromTheme(QStringLiteral("go-up"), QIcon::fromTheme(QStringLiteral("view-group"))),
+                    tr("Collapse \"%1\" Stack").arg(group->title),
+                    menu);
+                connect(collapseAct, &QAction::triggered, this, [this, stackKey] {
+                    if(proxyModel_) {
+                        proxyModel_->setStackExpanded(stackKey, false);
+                    }
+                });
+                QAction* firstAct = menu->actions().isEmpty() ? nullptr : menu->actions().constFirst();
+                menu->insertAction(firstAct, collapseAct);
+                menu->insertSeparator(firstAct);
+            }
+        }
+    }
+
     if(files.size() == 1) {
         auto* quickLookAct = new QAction(
             QIcon::fromTheme(QStringLiteral("quickview"), QIcon::fromTheme(QStringLiteral("document-preview"))),
@@ -1052,7 +1165,7 @@ void DesktopWindow::prepareFileMenu(Fm::FileMenu* menu) {
     }
 
     const Settings& settings = static_cast<Application*>(qApp)->settings();
-    if(settings.arrangeMode() != ArrangeMode::KeepSorted && !settings.allSticky()) {
+    if(!settings.useStacks() && settings.arrangeMode() != ArrangeMode::KeepSorted && !settings.allSticky()) {
         auto* stickAct = new QAction(tr("Stic&k to Current Position"), menu);
         stickAct->setCheckable(true);
         menu->insertSeparator(menu->separator2());
@@ -1082,16 +1195,155 @@ void DesktopWindow::prepareFolderMenu(Fm::FolderMenu* menu) {
     }
 }
 
+void DesktopWindow::addStackGroupBySubmenu(QMenu* parentMenu) {
+    const Settings& settings = static_cast<Application*>(qApp)->settings();
+    QMenu* groupMenu = parentMenu->addMenu(tr("Group Stacks By"));
+    auto* groupActions = new QActionGroup(groupMenu);
+    groupActions->setExclusive(true);
+
+    auto addGroup = [&](const QString& label, StackGroupBy mode) {
+        QAction* act = groupMenu->addAction(label);
+        act->setCheckable(true);
+        act->setChecked(settings.stackGroupBy() == mode);
+        groupActions->addAction(act);
+        connect(act, &QAction::triggered, this, [mode] {
+            auto* app = static_cast<Application*>(qApp);
+            app->settings().setStackGroupBy(mode);
+            app->settings().setUseStacks(true);
+            app->settings().save();
+            app->updateDesktopsFromSettings(false);
+        });
+    };
+
+    addGroup(tr("Kind"), StackGroupBy::Kind);
+    addGroup(tr("Date Modified"), StackGroupBy::DateModified);
+    addGroup(tr("Date Created"), StackGroupBy::DateCreated);
+    addGroup(tr("Tags"), StackGroupBy::Tags);
+}
+
+void DesktopWindow::showStackContextMenu(
+    const StackGroup& group,
+    bool isExpanded,
+    const std::shared_ptr<const Fm::FileInfo>& topFile) {
+    if(!proxyModel_) {
+        return;
+    }
+    QMenu menu(this);
+    const QString key = group.key;
+
+    if(isExpanded) {
+        QAction* collapseAct = menu.addAction(
+            QIcon::fromTheme(QStringLiteral("go-up")),
+            tr("Collapse \"%1\" Stack").arg(group.title));
+        connect(collapseAct, &QAction::triggered, this, [this, key] {
+            if(proxyModel_) {
+                proxyModel_->setStackExpanded(key, false);
+            }
+        });
+    }
+    else {
+        QAction* expandAct = menu.addAction(
+            QIcon::fromTheme(QStringLiteral("view-group"), QIcon::fromTheme(QStringLiteral("document-open"))),
+            tr("Expand \"%1\" (%n items)", nullptr, static_cast<int>(group.members.size())).arg(group.title));
+        connect(expandAct, &QAction::triggered, this, [this, key] {
+            if(proxyModel_) {
+                proxyModel_->setStackExpanded(key, true);
+            }
+        });
+        if(topFile) {
+            QAction* previewAct = menu.addAction(
+                QIcon::fromTheme(QStringLiteral("quickview"), QIcon::fromTheme(QStringLiteral("document-preview"))),
+                tr("Quick Look Top Item"));
+            connect(previewAct, &QAction::triggered, this, &DesktopWindow::onQuickLookActivated);
+        }
+    }
+
+    menu.addSeparator();
+    addStackGroupBySubmenu(&menu);
+    if(proxyModel_->hasCollapsedStacks()) {
+        QAction* expandAllAct = menu.addAction(tr("Expand All Stacks"));
+        connect(expandAllAct, &QAction::triggered, this, [this] {
+            if(proxyModel_) {
+                proxyModel_->expandAllStacks();
+            }
+        });
+    }
+    if(proxyModel_->hasExpandedStacks()) {
+        QAction* collapseAllAct = menu.addAction(tr("Collapse All Stacks"));
+        connect(collapseAllAct, &QAction::triggered, this, [this] {
+            if(proxyModel_) {
+                proxyModel_->collapseAllStacks();
+            }
+        });
+    }
+
+    menu.addSeparator();
+    QAction* useStacksAct = menu.addAction(tr("Use Stacks"));
+    useStacksAct->setCheckable(true);
+    useStacksAct->setChecked(static_cast<Application*>(qApp)->settings().useStacks());
+    connect(useStacksAct, &QAction::triggered, this, [](bool checked) {
+        static_cast<Application*>(qApp)->setStacksEnabled(checked);
+    });
+
+    menu.exec(QCursor::pos());
+}
+
 void DesktopWindow::addDesktopActions(QMenu* menu) {
     Settings& settings = static_cast<Application*>(qApp)->settings();
 
     if(!desktopHideItems_) {
-        if(settings.arrangeMode() != ArrangeMode::KeepSorted) {
+        QAction* stacksAct = menu->addAction(
+            QIcon::fromTheme(QStringLiteral("view-group")),
+            tr("Use Stacks"));
+        stacksAct->setCheckable(true);
+        stacksAct->setChecked(settings.useStacks());
+        connect(stacksAct, &QAction::triggered, this, [](bool checked) {
+            static_cast<Application*>(qApp)->setStacksEnabled(checked);
+        });
+
+        addStackGroupBySubmenu(menu);
+
+        if(settings.useStacks() && proxyModel_ && proxyModel_->hasAnyStacks()) {
+            if(proxyModel_->hasCollapsedStacks()) {
+                QAction* expandAllAct = menu->addAction(tr("Expand All Stacks"));
+                connect(expandAllAct, &QAction::triggered, this, [this] {
+                    if(proxyModel_) {
+                        proxyModel_->expandAllStacks();
+                    }
+                });
+            }
+            if(proxyModel_->hasExpandedStacks()) {
+                QAction* collapseAllAct = menu->addAction(tr("Collapse All Stacks"));
+                connect(collapseAllAct, &QAction::triggered, this, [this] {
+                    if(proxyModel_) {
+                        proxyModel_->collapseAllStacks();
+                    }
+                });
+            }
+        }
+
+        menu->addSeparator();
+
+        if(!settings.useStacks() && settings.arrangeMode() != ArrangeMode::KeepSorted) {
             QAction* cleanUpAct = menu->addAction(QIcon::fromTheme(QStringLiteral("view-grid")), tr("Clean Up"));
             connect(cleanUpAct, &QAction::triggered, this, &DesktopWindow::cleanUpIcons);
+
+            QMenu* cleanUpByMenu = menu->addMenu(tr("Clean Up By"));
+            auto addCleanUpBy = [&](const QString& label, CleanUpCriterion criterion) {
+                QAction* act = cleanUpByMenu->addAction(label);
+                connect(act, &QAction::triggered, this, [this, criterion] {
+                    cleanUpIconsBy(criterion);
+                });
+            };
+            addCleanUpBy(tr("Name"), CleanUpCriterion::Name);
+            addCleanUpBy(tr("Kind"), CleanUpCriterion::Kind);
+            addCleanUpBy(tr("Date Modified"), CleanUpCriterion::DateModified);
+            addCleanUpBy(tr("Date Created"), CleanUpCriterion::DateCreated);
+            addCleanUpBy(tr("Size"), CleanUpCriterion::Size);
         }
 
         QMenu* arrangeMenu = menu->addMenu(tr("Arrange Mode"));
+        arrangeMenu->setEnabled(!settings.useStacks());
         auto* arrangeGroup = new QActionGroup(arrangeMenu);
         arrangeGroup->setExclusive(true);
 
@@ -1178,9 +1430,183 @@ void DesktopWindow::toggleItemsHidden() {
 }
 
 void DesktopWindow::cleanUpIcons() {
+    if(proxyModel_ && proxyModel_->stacksEnabled()) {
+        queueRelayout();
+        return;
+    }
     customItemPos_.clear();
     customPosStorage_.clear();
+    itemZOrder_.clear();
+    invalidateFreeVisualOrder();
     positionsDirty_ = true;
+    saveItemPositions();
+    queueRelayout();
+}
+
+void DesktopWindow::cleanUpIconsBy(CleanUpCriterion criterion) {
+    if(!proxyModel_) {
+        return;
+    }
+    auto* app = static_cast<Application*>(qApp);
+    Settings& settings = app->settings();
+    if(settings.useStacks()) {
+        return;
+    }
+
+    if(settings.arrangeMode() == ArrangeMode::KeepSorted) {
+        switch(criterion) {
+        case CleanUpCriterion::Kind:
+            settings.setDesktopSortColumn(Fm::FolderModel::ColumnFileType);
+            settings.setDesktopSortOrder(Qt::AscendingOrder);
+            break;
+        case CleanUpCriterion::DateModified:
+            settings.setDesktopSortColumn(Fm::FolderModel::ColumnFileMTime);
+            settings.setDesktopSortOrder(Qt::DescendingOrder);
+            break;
+        case CleanUpCriterion::DateCreated:
+            settings.setDesktopSortColumn(Fm::FolderModel::ColumnFileCrTime);
+            settings.setDesktopSortOrder(Qt::DescendingOrder);
+            break;
+        case CleanUpCriterion::Size:
+            settings.setDesktopSortColumn(Fm::FolderModel::ColumnFileSize);
+            settings.setDesktopSortOrder(Qt::DescendingOrder);
+            break;
+        case CleanUpCriterion::Name:
+        default:
+            settings.setDesktopSortColumn(Fm::FolderModel::ColumnFileName);
+            settings.setDesktopSortOrder(Qt::AscendingOrder);
+            break;
+        }
+        proxyModel_->sort(settings.desktopSortColumn(), settings.desktopSortOrder());
+        settings.save();
+        queueRelayout();
+        return;
+    }
+
+    const LayoutConfig cfg = buildLayoutConfig(getDesktopScreen());
+    if(cfg.workArea.isEmpty()) {
+        return;
+    }
+
+    struct CleanUpEntry {
+        LayoutItem layout;
+        QString displayName;
+        QString mimeDesc;
+        int kindRank = 0;
+        std::uint64_t mtime = 0;
+        std::uint64_t crtime = 0;
+        std::uint64_t size = 0;
+        bool isVolume = false;
+        bool isDir = false;
+        bool isHidden = false;
+    };
+
+    const int rowCount = proxyModel_->rowCount();
+    std::vector<CleanUpEntry> entries;
+    entries.reserve(static_cast<size_t>(rowCount));
+
+    for(int row = 0; row < rowCount; ++row) {
+        const QModelIndex idx = proxyModel_->index(row, 0);
+        const auto info = proxyModel_->fileInfoFromIndex(idx);
+        if(!info) {
+            continue;
+        }
+        CleanUpEntry e;
+        e.layout.name = info->name();
+        const QVariant sizeHint = idx.data(Qt::SizeHintRole);
+        e.layout.visualWidth = sizeHint.isValid() ? sizeHint.toSize().width() : cfg.cellSize.width();
+        e.displayName = info->displayName();
+        e.mtime = info->mtime();
+        e.crtime = (info->crtime() > 0) ? info->crtime() : info->mtime();
+        e.size = info->size();
+        e.isVolume = volumeForFile(info).has_value();
+        e.isDir = info->isDir();
+        e.isHidden = info->isHidden();
+
+        if(criterion == CleanUpCriterion::Kind) {
+            StackItemInput in;
+            in.fileName = info->name();
+            in.displayName = e.displayName;
+            in.isDir = e.isDir;
+            in.isDesktopEntry = info->isDesktopEntry();
+            in.isManagedShortcut = isManagedShortcut(info);
+            in.isVolume = e.isVolume;
+            if(const auto& mt = info->mimeType(); mt) {
+                if(mt->name()) {
+                    in.mimeType = QString::fromUtf8(mt->name());
+                }
+                if(mt->desc()) {
+                    e.mimeDesc = QString::fromUtf8(mt->desc());
+                }
+            }
+            const StackBucketInfo bucket = StackClassifier::classifyItem(in, StackGroupBy::Kind);
+            e.kindRank = bucket.stackable ? bucket.sortRank : 0;
+        }
+        entries.push_back(std::move(e));
+    }
+
+    QCollator collator;
+    collator.setNumericMode(true);
+    collator.setCaseSensitivity(Qt::CaseInsensitive);
+
+    const bool volumesFirst = settings.volumesFirst();
+    const bool folderFirst = settings.desktopSortFolderFirst();
+    const bool hiddenLast = settings.desktopSortHiddenLast();
+
+    std::stable_sort(entries.begin(), entries.end(), [&](const CleanUpEntry& a, const CleanUpEntry& b) {
+        if(volumesFirst && a.isVolume != b.isVolume) {
+            return a.isVolume;
+        }
+        if(hiddenLast && a.isHidden != b.isHidden) {
+            return !a.isHidden;
+        }
+        if(folderFirst && a.isDir != b.isDir) {
+            return a.isDir;
+        }
+        switch(criterion) {
+        case CleanUpCriterion::Kind:
+            if(a.kindRank != b.kindRank) {
+                return a.kindRank < b.kindRank;
+            }
+            if(const int cmp = collator.compare(a.mimeDesc, b.mimeDesc); cmp != 0) {
+                return cmp < 0;
+            }
+            break;
+        case CleanUpCriterion::DateModified:
+            if(a.mtime != b.mtime) {
+                return a.mtime > b.mtime;
+            }
+            break;
+        case CleanUpCriterion::DateCreated:
+            if(a.crtime != b.crtime) {
+                return a.crtime > b.crtime;
+            }
+            break;
+        case CleanUpCriterion::Size:
+            if(a.size != b.size) {
+                return a.size > b.size;
+            }
+            break;
+        case CleanUpCriterion::Name:
+        default:
+            break;
+        }
+        if(const int cmp = collator.compare(a.displayName, b.displayName); cmp != 0) {
+            return cmp < 0;
+        }
+        return a.layout.name < b.layout.name;
+    });
+
+    std::vector<LayoutItem> ordered;
+    ordered.reserve(entries.size());
+    for(const CleanUpEntry& e : entries) {
+        ordered.push_back(e.layout);
+    }
+
+    customItemPos_ = IconLayoutEngine::computeCleanUpPositions(cfg, ordered);
+    itemZOrder_.clear();
+    invalidateFreeVisualOrder();
+    storeCustomPos(false);
     saveItemPositions();
     queueRelayout();
 }
@@ -1202,6 +1628,13 @@ void DesktopWindow::onOpenActivated() {
         return;
     }
     auto files = selectedFiles();
+    if(files.size() == 1 && files.front() && proxyModel_ && proxyModel_->stacksEnabled()) {
+        QString stackKey;
+        if(proxyModel_->isCollapsedStackFile(files.front()->name(), &stackKey)) {
+            proxyModel_->setStackExpanded(stackKey, true);
+            return;
+        }
+    }
     if(!files.empty()) {
         launchFiles(std::move(files));
     }
@@ -1299,10 +1732,12 @@ void DesktopWindow::onDesktopPreferences() {
 }
 
 void DesktopWindow::onRowsInserted(const QModelIndex& /*parent*/, int /*start*/, int /*end*/) {
+    invalidateFreeVisualOrder();
     queueRelayout(100);
 }
 
 void DesktopWindow::onRowsAboutToBeRemoved(const QModelIndex& /*parent*/, int /*start*/, int /*end*/) {
+    invalidateFreeVisualOrder();
     if(!customItemPos_.empty()) {
         bool changed = false;
         const QString desktopDir = XdgDir::readDesktopDir() + QLatin1Char('/');
@@ -1314,6 +1749,7 @@ void DesktopWindow::onRowsAboutToBeRemoved(const QModelIndex& /*parent*/, int /*
                 continue;
             }
             if(!QFile::exists(desktopDir + entryName)) {
+                itemZOrder_.erase(it->first);
                 it = customItemPos_.erase(it);
                 changed = true;
             }
@@ -1329,10 +1765,12 @@ void DesktopWindow::onRowsAboutToBeRemoved(const QModelIndex& /*parent*/, int /*
 }
 
 void DesktopWindow::onLayoutChanged() {
+    invalidateFreeVisualOrder();
     queueRelayout();
 }
 
 void DesktopWindow::onModelSortFilterChanged() {
+    invalidateFreeVisualOrder();
     Settings& settings = static_cast<Application*>(qApp)->settings();
     settings.setDesktopSortColumn(static_cast<Fm::FolderModel::ColumnId>(proxyModel_->sortColumn()));
     settings.setDesktopSortOrder(proxyModel_->sortOrder());
@@ -1487,77 +1925,227 @@ void DesktopWindow::relayoutItems() {
 
     const Settings& settings = static_cast<Application*>(qApp)->settings();
     const bool volumesFirst = settings.volumesFirst();
+    const bool stacksActive = proxyModel_->stacksEnabled();
     const int rowCount = proxyModel_->rowCount();
+
+    expandedStackVisuals_.clear();
+
     std::vector<LayoutItem> layoutItems;
-    layoutItems.reserve(static_cast<size_t>(rowCount));
+    layoutItems.reserve(static_cast<size_t>(rowCount) + 8);
     std::vector<QModelIndex> rowIndexes;
-    rowIndexes.reserve(static_cast<size_t>(rowCount));
+    rowIndexes.reserve(static_cast<size_t>(rowCount) + 8);
 
-    std::vector<LayoutItem> regularItems;
-    std::vector<QModelIndex> regularIndexes;
-    if(volumesFirst) {
-        regularItems.reserve(static_cast<size_t>(rowCount));
-        regularIndexes.reserve(static_cast<size_t>(rowCount));
+    if(stacksActive) {
+        struct ProxyRowData {
+            QModelIndex index;
+            std::shared_ptr<const Fm::FileInfo> info;
+            LayoutItem item;
+            bool isVolume = false;
+            bool isManagedOrDir = false;
+        };
+
+        QHash<QString, ProxyRowData> byName;
+        std::vector<ProxyRowData> volumeRows;
+        std::vector<ProxyRowData> leadingStandalone;
+        std::vector<ProxyRowData> trailingStandalone;
+
+        const bool folderFirst = settings.desktopSortFolderFirst();
+        for(int row = 0; row < rowCount; ++row) {
+            const QModelIndex idx = proxyModel_->index(row, 0);
+            auto file = proxyModel_->fileInfoFromIndex(idx);
+            if(!file) {
+                continue;
+            }
+            const std::string name = file->name();
+            const QString qName = QString::fromStdString(name);
+            if(filesToTrust_.contains(qName)) {
+                file->setTrustable(true);
+                filesToTrust_.removeAll(qName);
+            }
+            else if(file->isDesktopEntry()) {
+                trustOurDesktopShortcut(file);
+            }
+
+            const QVariant sizeHint = idx.data(Qt::SizeHintRole);
+            const int visualWidth = sizeHint.isValid() ? sizeHint.toSize().width() : cfg.cellSize.width();
+            const bool isVol = volumeForFile(file).has_value();
+            const bool isManaged = isManagedShortcut(file);
+            ProxyRowData data{idx, file, LayoutItem{name, visualWidth}, isVol, isManaged || file->isDir()};
+
+            const QString sKey = proxyModel_->stackKeyForFile(name);
+            if(!sKey.isEmpty()) {
+                byName.insert(qName, std::move(data));
+            }
+            else if(volumesFirst && isVol) {
+                volumeRows.push_back(std::move(data));
+            }
+            else if(folderFirst && (isManaged || file->isDir())) {
+                leadingStandalone.push_back(std::move(data));
+            }
+            else {
+                trailingStandalone.push_back(std::move(data));
+            }
+        }
+
+        auto appendRow = [&](const ProxyRowData& d) {
+            layoutItems.push_back(d.item);
+            rowIndexes.push_back(d.index);
+        };
+
+        for(const ProxyRowData& d : volumeRows) {
+            appendRow(d);
+        }
+        for(const ProxyRowData& d : leadingStandalone) {
+            appendRow(d);
+        }
+
+        const StackPlan& plan = proxyModel_->stackPlan();
+        for(const StackGroup& g : plan.groups) {
+            if(proxyModel_->isStackExpanded(g.key)) {
+                layoutItems.push_back(LayoutItem{StackClassifier::headerLayoutId(g.key), cfg.cellSize.width()});
+                rowIndexes.push_back(QModelIndex());
+                for(const std::string& member : g.members) {
+                    const auto it = byName.constFind(QString::fromStdString(member));
+                    if(it != byName.cend()) {
+                        appendRow(it.value());
+                    }
+                }
+            }
+            else {
+                const auto it = byName.constFind(QString::fromStdString(g.representativeFile));
+                if(it != byName.cend()) {
+                    appendRow(it.value());
+                }
+            }
+        }
+
+        for(const ProxyRowData& d : trailingStandalone) {
+            appendRow(d);
+        }
+
+        LayoutConfig stackCfg = cfg;
+        stackCfg.arrangeMode = ArrangeMode::KeepSorted;
+        std::unordered_map<std::string, QPoint> emptyCustom;
+        const auto positions = IconLayoutEngine::computeLayout(stackCfg, layoutItems, emptyCustom, false);
+
+        for(size_t i = 0; i < layoutItems.size(); ++i) {
+            if(!rowIndexes[i].isValid()) {
+                continue;
+            }
+            const auto it = positions.find(layoutItems[i].name);
+            if(it == positions.cend()) {
+                continue;
+            }
+            const int xOffset = (cfg.cellSize.width() - layoutItems[i].visualWidth) / 2;
+            listView_->setPositionForIndex(it->second + QPoint(xOffset, 0), rowIndexes[i]);
+        }
+
+        for(const StackGroup& g : plan.groups) {
+            if(!proxyModel_->isStackExpanded(g.key)) {
+                continue;
+            }
+            const auto hdrIt = positions.find(StackClassifier::headerLayoutId(g.key));
+            if(hdrIt == positions.cend()) {
+                continue;
+            }
+            ExpandedStackVisual vis;
+            vis.key = g.key;
+            vis.title = g.title;
+            vis.count = static_cast<int>(g.members.size());
+            vis.headerRect = QRect(hdrIt->second, cfg.cellSize);
+            vis.memberRects.reserve(g.members.size());
+            for(const std::string& member : g.members) {
+                const auto mIt = positions.find(member);
+                if(mIt != positions.cend()) {
+                    vis.memberRects.push_back(QRect(mIt->second, cfg.cellSize));
+                }
+            }
+            expandedStackVisuals_.push_back(std::move(vis));
+        }
+
+        if(!hoveredStackHeaderKey_.isEmpty()) {
+            const bool stillExists = std::any_of(
+                expandedStackVisuals_.cbegin(),
+                expandedStackVisuals_.cend(),
+                [this](const ExpandedStackVisual& v) { return v.key == hoveredStackHeaderKey_; });
+            if(!stillExists) {
+                hoveredStackHeaderKey_.clear();
+                listView_->viewport()->unsetCursor();
+            }
+        }
     }
-
-    for(int row = 0; row < rowCount; ++row) {
-        const QModelIndex idx = proxyModel_->index(row, 0);
-        auto file = proxyModel_->fileInfoFromIndex(idx);
-        if(!file) {
-            continue;
-        }
-        const std::string name = file->name();
-        const QString qName = QString::fromStdString(name);
-        if(filesToTrust_.contains(qName)) {
-            file->setTrustable(true);
-            filesToTrust_.removeAll(qName);
-        }
-        else if(file->isDesktopEntry()) {
-            trustOurDesktopShortcut(file);
+    else {
+        if(!hoveredStackHeaderKey_.isEmpty()) {
+            hoveredStackHeaderKey_.clear();
+            listView_->viewport()->unsetCursor();
         }
 
-        const QVariant sizeHint = idx.data(Qt::SizeHintRole);
-        const int visualWidth = sizeHint.isValid() ? sizeHint.toSize().width() : cfg.cellSize.width();
-        LayoutItem item{name, visualWidth};
-        if(volumesFirst && !volumeForFile(file).has_value()) {
-            regularItems.push_back(std::move(item));
-            regularIndexes.push_back(idx);
+        std::vector<LayoutItem> regularItems;
+        std::vector<QModelIndex> regularIndexes;
+        if(volumesFirst) {
+            regularItems.reserve(static_cast<size_t>(rowCount));
+            regularIndexes.reserve(static_cast<size_t>(rowCount));
         }
-        else {
-            layoutItems.push_back(std::move(item));
-            rowIndexes.push_back(idx);
-        }
-    }
 
-    if(volumesFirst && !regularItems.empty()) {
-        layoutItems.insert(
-            layoutItems.end(),
-            std::make_move_iterator(regularItems.begin()),
-            std::make_move_iterator(regularItems.end()));
-        rowIndexes.insert(rowIndexes.end(), regularIndexes.begin(), regularIndexes.end());
-    }
+        for(int row = 0; row < rowCount; ++row) {
+            const QModelIndex idx = proxyModel_->index(row, 0);
+            auto file = proxyModel_->fileInfoFromIndex(idx);
+            if(!file) {
+                continue;
+            }
+            const std::string name = file->name();
+            const QString qName = QString::fromStdString(name);
+            if(filesToTrust_.contains(qName)) {
+                file->setTrustable(true);
+                filesToTrust_.removeAll(qName);
+            }
+            else if(file->isDesktopEntry()) {
+                trustOurDesktopShortcut(file);
+            }
 
-    const bool stickAll = settings.allSticky() && cfg.arrangeMode != ArrangeMode::KeepSorted;
-    const size_t beforeCustomCount = customItemPos_.size();
-    const auto positions = IconLayoutEngine::computeLayout(cfg, layoutItems, customItemPos_, stickAll);
+            const QVariant sizeHint = idx.data(Qt::SizeHintRole);
+            const int visualWidth = sizeHint.isValid() ? sizeHint.toSize().width() : cfg.cellSize.width();
+            LayoutItem item{name, visualWidth};
+            if(volumesFirst && !volumeForFile(file).has_value()) {
+                regularItems.push_back(std::move(item));
+                regularIndexes.push_back(idx);
+            }
+            else {
+                layoutItems.push_back(std::move(item));
+                rowIndexes.push_back(idx);
+            }
+        }
 
-    if(stickAll && customItemPos_.size() != beforeCustomCount) {
-        for(const auto& entry : customItemPos_) {
-            customPosStorage_[entry.first] = entry.second;
+        if(volumesFirst && !regularItems.empty()) {
+            layoutItems.insert(
+                layoutItems.end(),
+                std::make_move_iterator(regularItems.begin()),
+                std::make_move_iterator(regularItems.end()));
+            rowIndexes.insert(rowIndexes.end(), regularIndexes.begin(), regularIndexes.end());
         }
-        positionsDirty_ = true;
-        if(positionSaveTimer_) {
-            positionSaveTimer_->start(kPositionSaveDebounceMs);
-        }
-    }
 
-    for(size_t i = 0; i < layoutItems.size(); ++i) {
-        const auto it = positions.find(layoutItems[i].name);
-        if(it == positions.cend()) {
-            continue;
+        const bool stickAll = settings.allSticky() && cfg.arrangeMode != ArrangeMode::KeepSorted;
+        const size_t beforeCustomCount = customItemPos_.size();
+        const auto positions = IconLayoutEngine::computeLayout(cfg, layoutItems, customItemPos_, stickAll);
+
+        if(stickAll && customItemPos_.size() != beforeCustomCount) {
+            for(const auto& entry : customItemPos_) {
+                customPosStorage_[entry.first] = entry.second;
+            }
+            positionsDirty_ = true;
+            if(positionSaveTimer_) {
+                positionSaveTimer_->start(kPositionSaveDebounceMs);
+            }
         }
-        const int xOffset = (cfg.cellSize.width() - layoutItems[i].visualWidth) / 2;
-        listView_->setPositionForIndex(it->second + QPoint(xOffset, 0), rowIndexes[i]);
+
+        for(size_t i = 0; i < layoutItems.size(); ++i) {
+            const auto it = positions.find(layoutItems[i].name);
+            if(it == positions.cend()) {
+                continue;
+            }
+            const int xOffset = (cfg.cellSize.width() - layoutItems[i].visualWidth) / 2;
+            listView_->setPositionForIndex(it->second + QPoint(xOffset, 0), rowIndexes[i]);
+        }
     }
 
     if(rowCount > 0 && !listView_->currentIndex().isValid() && selectionModel()) {
@@ -1577,6 +2165,7 @@ void DesktopWindow::relayoutItems() {
     if(!listView_->updatesEnabled()) {
         listView_->setUpdatesEnabled(true);
     }
+    invalidateFreeVisualOrder();
     listView_->viewport()->update();
 }
 
@@ -1589,6 +2178,7 @@ QString DesktopWindow::positionsConfigFilePath() const {
 
 void DesktopWindow::loadItemPositions() {
     customPosStorage_.clear();
+    itemZOrder_.clear();
     const QString filePath = positionsConfigFilePath();
     if(!QFile::exists(filePath)) {
         return;
@@ -1597,11 +2187,21 @@ void DesktopWindow::loadItemPositions() {
     const QStringList names = file.childGroups();
     for(const QString& name : names) {
         file.beginGroup(name);
+        const std::string key = name.toStdString();
         if(file.contains(QStringLiteral("pos"))) {
-            customPosStorage_[name.toStdString()] = file.value(QStringLiteral("pos")).toPoint();
+            customPosStorage_[key] = file.value(QStringLiteral("pos")).toPoint();
+        }
+        if(file.contains(QStringLiteral("z"))) {
+            bool ok = false;
+            const qulonglong zVal = file.value(QStringLiteral("z")).toULongLong(&ok);
+            if(ok && zVal > 0) {
+                itemZOrder_[key] = static_cast<std::uint64_t>(zVal);
+            }
         }
         file.endGroup();
     }
+    IconLayoutEngine::compactZOrder(itemZOrder_);
+    invalidateFreeVisualOrder();
     positionsDirty_ = false;
 }
 
@@ -1626,9 +2226,24 @@ void DesktopWindow::saveItemPositions() {
     QSettings file(filePath, QSettings::IniFormat);
     file.clear();
 
+    // Keep z-order entries synced with stored items and densely numbered (1..N).
+    for(auto it = itemZOrder_.begin(); it != itemZOrder_.end();) {
+        if(!customPosStorage_.contains(it->first)) {
+            it = itemZOrder_.erase(it);
+        }
+        else {
+            ++it;
+        }
+    }
+    IconLayoutEngine::compactZOrder(itemZOrder_);
+
     for(const auto& entry : customPosStorage_) {
         file.beginGroup(QString::fromStdString(entry.first));
         file.setValue(QStringLiteral("pos"), entry.second);
+        const auto zIt = itemZOrder_.find(entry.first);
+        if(zIt != itemZOrder_.cend() && zIt->second > 0) {
+            file.setValue(QStringLiteral("z"), static_cast<qulonglong>(zIt->second));
+        }
         file.endGroup();
     }
     file.sync();
@@ -1650,13 +2265,53 @@ void DesktopWindow::storeCustomPos(bool scheduleSave) {
     }
 }
 
+void DesktopWindow::captureUnpinnedPositionsToCustom(const LayoutConfig& cfg) {
+    if(!proxyModel_ || !listView_ || cfg.workArea.isEmpty()) {
+        return;
+    }
+    const int rowCount = proxyModel_->rowCount();
+    for(int row = 0; row < rowCount; ++row) {
+        const QModelIndex idx = proxyModel_->index(row, 0);
+        const auto info = proxyModel_->fileInfoFromIndex(idx);
+        if(!info || customItemPos_.contains(info->name())) {
+            continue;
+        }
+        const QRect vr = listView_->visualRect(idx);
+        if(vr.isEmpty()) {
+            continue;
+        }
+        const int xOffset = (cfg.cellSize.width() - vr.width()) / 2;
+        const QPoint cellTopLeft = vr.topLeft() - QPoint(xOffset, 0);
+        customItemPos_[info->name()] = (cfg.arrangeMode == ArrangeMode::Free)
+                                           ? IconLayoutEngine::clampFreePosition(cfg, cellTopLeft)
+                                           : IconLayoutEngine::alignToGrid(cfg, cellTopLeft);
+    }
+}
+
 void DesktopWindow::onInlineRenaming(const QString& oldName, const QString& newName) {
     const std::string oldKey = oldName.toStdString();
+    const std::string newKey = newName.toStdString();
+    bool changed = false;
     const auto it = customItemPos_.find(oldKey);
     if(it != customItemPos_.cend()) {
         const QPoint pos = it->second;
         customItemPos_.erase(it);
-        customItemPos_[newName.toStdString()] = pos;
+        customItemPos_[newKey] = pos;
+        changed = true;
+    }
+    const auto zIt = itemZOrder_.find(oldKey);
+    if(zIt != itemZOrder_.cend()) {
+        const std::uint64_t zVal = zIt->second;
+        itemZOrder_.erase(zIt);
+        itemZOrder_[newKey] = zVal;
+        changed = true;
+    }
+    if(changed) {
+        if(delegate_) {
+            delegate_->invalidateIconCacheForFile(oldName);
+            delegate_->invalidateIconCacheForFile(newName);
+        }
+        invalidateFreeVisualOrder();
         storeCustomPos();
     }
 }
@@ -1749,7 +2404,8 @@ void DesktopWindow::onDeleteActivated() {
     Fm::FilePathList paths;
     paths.reserve(files.size());
     for(const auto& info : files) {
-        if(info && !volumeForFile(info).has_value()) {
+        if(info && !volumeForFile(info).has_value()
+           && !(proxyModel_ && proxyModel_->isCollapsedStackFile(info->name()))) {
             paths.push_back(info->path());
         }
     }
@@ -1774,7 +2430,8 @@ void DesktopWindow::onRenameActivated() {
         const QModelIndex cur = listView_->currentIndex();
         if(cur.isValid()) {
             const auto info = proxyModel_ ? proxyModel_->fileInfoFromIndex(cur) : nullptr;
-            if(volumeForFile(info).has_value()) {
+            if(volumeForFile(info).has_value()
+               || (info && proxyModel_ && proxyModel_->isCollapsedStackFile(info->name()))) {
                 return;
             }
             listView_->edit(cur);
@@ -1783,7 +2440,8 @@ void DesktopWindow::onRenameActivated() {
     }
     const auto files = selectedFiles();
     for(const auto& info : files) {
-        if(volumeForFile(info).has_value()) {
+        if(volumeForFile(info).has_value()
+           || (info && proxyModel_ && proxyModel_->isCollapsedStackFile(info->name()))) {
             continue;
         }
         if(!Fm::renameFile(info, this)) {
@@ -1984,10 +2642,30 @@ bool DesktopWindow::eventFilter(QObject* watched, QEvent* event) {
 
             if(!editing && keyEvent->modifiers() == Qt::NoModifier) {
                 const Settings& settings = static_cast<Application*>(qApp)->settings();
-                if((k == Qt::Key_Return || k == Qt::Key_Enter)
-                   && settings.returnKeyRenames()
-                   && selectedIndexes().size() == 1) {
-                    onRenameActivated();
+                if((k == Qt::Key_Return || k == Qt::Key_Enter) && selectedIndexes().size() == 1) {
+                    const QModelIndex selIdx = selectedIndexes().constFirst();
+                    if(proxyModel_ && proxyModel_->isCollapsedStackIndex(selIdx)) {
+                        const QString sKey = selIdx.data(DesktopStackProxyModel::StackKeyRole).toString();
+                        proxyModel_->setStackExpanded(sKey, true);
+                        return true;
+                    }
+                    if(settings.returnKeyRenames()) {
+                        onRenameActivated();
+                        return true;
+                    }
+                }
+                if(k == Qt::Key_Escape && proxyModel_ && proxyModel_->hasExpandedStacks()
+                   && !(quickLookDialog_ && quickLookDialog_->isVisible())) {
+                    const QModelIndex cur = listView_->currentIndex();
+                    const QString curStackKey = cur.isValid()
+                                                    ? cur.data(DesktopStackProxyModel::StackKeyRole).toString()
+                                                    : QString();
+                    if(!curStackKey.isEmpty() && proxyModel_->isStackExpanded(curStackKey)) {
+                        proxyModel_->setStackExpanded(curStackKey, false);
+                    }
+                    else {
+                        proxyModel_->collapseAllStacks();
+                    }
                     return true;
                 }
                 if(k == Qt::Key_Space) {
@@ -2013,12 +2691,140 @@ bool DesktopWindow::eventFilter(QObject* watched, QEvent* event) {
         }
     }
     else if(watched == listView_->viewport()) {
+        const bool freeMode = isFreePlacementActive();
         switch(event->type()) {
         case QEvent::Paint:
+            if(freeMode) {
+                auto* pe = static_cast<QPaintEvent*>(event);
+                QPainter painter(listView_->viewport());
+                paintFreePlacementItems(&painter, pe->region());
+                paintDropIndicator(&painter);
+                if(freeMarqueeActive_ && !freeMarqueeRect_.isNull()) {
+                    QStyleOptionRubberBand rbOpt;
+                    rbOpt.initFrom(listView_->viewport());
+                    rbOpt.shape = QRubberBand::Rectangle;
+                    rbOpt.opaque = false;
+                    rbOpt.rect = freeMarqueeRect_;
+                    style()->drawControl(QStyle::CE_RubberBand, &rbOpt, &painter, listView_);
+                }
+                return true;
+            }
+            paintExpandedStacks();
             paintDropIndicator();
             break;
         case QEvent::MouseButtonPress: {
             auto* me = static_cast<QMouseEvent*>(event);
+            const QPoint pt = me->position().toPoint();
+            if(freeMode) {
+                if(delegate_ && delegate_->hasEditor()) {
+                    return false;
+                }
+                const Settings& settings = static_cast<Application*>(qApp)->settings();
+                const QModelIndex hit = freeModeIndexAt(pt);
+                freeDragCandidateIndex_ = QPersistentModelIndex();
+                freeDeferSingleSelect_ = false;
+                freeMarqueeActive_ = false;
+                freeMarqueeRect_ = QRect();
+                hasDragGrabOffset_ = false;
+
+                if(me->button() == Qt::LeftButton) {
+                    freePressPos_ = pt;
+                    freePressModifiers_ = me->modifiers();
+                    listView_->setFocus(Qt::MouseFocusReason);
+
+                    if(hit.isValid()) {
+                        dragGrabOffset_ = pt - listView_->visualRect(hit).topLeft();
+                        hasDragGrabOffset_ = true;
+                        freeDragCandidateIndex_ = QPersistentModelIndex(hit);
+
+                        if(QItemSelectionModel* selModel = selectionModel()) {
+                            if(me->modifiers().testFlag(Qt::ControlModifier)) {
+                                selModel->setCurrentIndex(hit, QItemSelectionModel::Toggle);
+                                cancelPendingLabelRename();
+                            }
+                            else if(me->modifiers().testFlag(Qt::ShiftModifier)) {
+                                selModel->setCurrentIndex(hit, QItemSelectionModel::Select);
+                                cancelPendingLabelRename();
+                            }
+                            else if(selModel->isSelected(hit)) {
+                                // Keep multi-selection intact for dragging; defer narrowing or label rename to release.
+                                selModel->setCurrentIndex(hit, QItemSelectionModel::Current);
+                                freeDeferSingleSelect_ = true;
+                            }
+                            else {
+                                selModel->setCurrentIndex(hit, QItemSelectionModel::ClearAndSelect);
+                                cancelPendingLabelRename();
+                            }
+                        }
+                        return true;
+                    }
+
+                    cancelPendingLabelRename();
+                    if(QItemSelectionModel* selModel = selectionModel()) {
+                        const bool additive = me->modifiers().testFlag(Qt::ControlModifier)
+                                              || me->modifiers().testFlag(Qt::ShiftModifier);
+                        freeMarqueeBaseSelection_ = additive ? selModel->selection() : QItemSelection();
+                        if(!additive) {
+                            selModel->clearSelection();
+                        }
+                    }
+                    freeMarqueeActive_ = true;
+                    freeMarqueeRect_ = QRect(pt, pt);
+                    return true;
+                }
+
+                if(me->button() == Qt::RightButton) {
+                    cancelPendingLabelRename();
+                    listView_->setFocus(Qt::MouseFocusReason);
+                    const bool forceFolderMenu = settings.ctrlRightClick() && me->modifiers().testFlag(Qt::ControlModifier);
+                    if(hit.isValid() && !forceFolderMenu) {
+                        if(QItemSelectionModel* selModel = selectionModel(); selModel && !selModel->isSelected(hit)) {
+                            selModel->setCurrentIndex(hit, QItemSelectionModel::ClearAndSelect);
+                        }
+                    }
+                    else if(QItemSelectionModel* selModel = selectionModel()) {
+                        selModel->clearSelection();
+                    }
+                    return true;
+                }
+
+                if(me->button() == Qt::MiddleButton) {
+                    cancelPendingLabelRename();
+                    if(hit.isValid() && proxyModel_) {
+                        onFileClicked(Fm::FolderView::MiddleClick, proxyModel_->fileInfoFromIndex(hit));
+                        return true;
+                    }
+                }
+                break;
+            }
+
+            pressedStackHeaderKey_.clear();
+            pendingExpandStackKey_.clear();
+            hasDragGrabOffset_ = false;
+
+            if(me->button() == Qt::LeftButton && me->modifiers() == Qt::NoModifier) {
+                const QString hdrKey = expandedStackHeaderAt(pt);
+                if(!hdrKey.isEmpty()) {
+                    cancelPendingLabelRename();
+                    pressedStackHeaderKey_ = hdrKey;
+                    stackPressPos_ = pt;
+                    return true;
+                }
+
+                const QModelIndex hitIdx = listView_->indexAt(pt);
+                if(hitIdx.isValid()) {
+                    dragGrabOffset_ = pt - listView_->visualRect(hitIdx).topLeft();
+                    hasDragGrabOffset_ = true;
+
+                    if(proxyModel_ && proxyModel_->isCollapsedStackIndex(hitIdx)) {
+                        cancelPendingLabelRename();
+                        pendingExpandStackKey_ = hitIdx.data(DesktopStackProxyModel::StackKeyRole).toString();
+                        stackPressPos_ = pt;
+                        break;
+                    }
+                }
+            }
+
             const Settings& settings = static_cast<Application*>(qApp)->settings();
             const bool editing = (delegate_ && delegate_->hasEditor());
             if(me->button() == Qt::LeftButton
@@ -2026,12 +2832,12 @@ bool DesktopWindow::eventFilter(QObject* watched, QEvent* event) {
                && !editing
                && settings.clickLabelToRename()
                && delegate_) {
-                const QPoint pt = me->position().toPoint();
                 const QModelIndex idx = listView_->indexAt(pt);
                 const QModelIndexList sel = selectedIndexes();
                 if(idx.isValid()
                    && sel.size() == 1
                    && sel.constFirst() == idx
+                   && !(proxyModel_ && proxyModel_->isCollapsedStackIndex(idx))
                    && !(proxyModel_ && volumeForFile(proxyModel_->fileInfoFromIndex(idx)).has_value())
                    && delegate_->isPointOnLabel(listView_->visualRect(idx), font(), idx, pt)) {
                     if(labelRenameTimer_) {
@@ -2046,18 +2852,156 @@ bool DesktopWindow::eventFilter(QObject* watched, QEvent* event) {
             break;
         }
         case QEvent::MouseMove: {
+            auto* me = static_cast<QMouseEvent*>(event);
+            const QPoint pt = me->position().toPoint();
+            if(freeMode) {
+                if(freeMarqueeActive_ && (me->buttons() & Qt::LeftButton)) {
+                    const QRect prevRect = freeMarqueeRect_;
+                    freeMarqueeRect_ = QRect(freePressPos_, pt).normalized();
+                    updateFreeMarqueeSelection(freeMarqueeRect_);
+                    updateViewportForRect(prevRect.united(freeMarqueeRect_));
+                    return true;
+                }
+                if(freeDragCandidateIndex_.isValid() && (me->buttons() & Qt::LeftButton)) {
+                    if((pt - freePressPos_).manhattanLength() >= QApplication::startDragDistance()) {
+                        const QModelIndex dragIdx = freeDragCandidateIndex_;
+                        freeDragCandidateIndex_ = QPersistentModelIndex();
+                        freeDeferSingleSelect_ = false;
+                        cancelPendingLabelRename();
+                        startFreeDrag(dragIdx);
+                        return true;
+                    }
+                    return true;
+                }
+                const QModelIndex nextHover = freeModeIndexAt(pt);
+                if(nextHover != hoveredFreeIndex_) {
+                    QRect dirty;
+                    if(hoveredFreeIndex_.isValid()) {
+                        dirty = listView_->visualRect(hoveredFreeIndex_);
+                    }
+                    if(nextHover.isValid()) {
+                        const QRect nr = listView_->visualRect(nextHover);
+                        dirty = dirty.isNull() ? nr : dirty.united(nr);
+                    }
+                    hoveredFreeIndex_ = QPersistentModelIndex(nextHover);
+                    updateViewportForRect(dirty);
+                }
+                return true;
+            }
+            if(!expandedStackVisuals_.isEmpty()) {
+                const QString nextHover = expandedStackHeaderAt(pt);
+                if(nextHover != hoveredStackHeaderKey_) {
+                    hoveredStackHeaderKey_ = nextHover;
+                    if(hoveredStackHeaderKey_.isEmpty()) {
+                        listView_->viewport()->unsetCursor();
+                    }
+                    else {
+                        listView_->viewport()->setCursor(Qt::PointingHandCursor);
+                    }
+                    listView_->viewport()->update();
+                }
+            }
+            if(!pressedStackHeaderKey_.isEmpty()
+               && (pt - stackPressPos_).manhattanLength() > QApplication::startDragDistance()) {
+                pressedStackHeaderKey_.clear();
+            }
+            if(!pendingExpandStackKey_.isEmpty()
+               && (pt - stackPressPos_).manhattanLength() > QApplication::startDragDistance()) {
+                pendingExpandStackKey_.clear();
+            }
             if(pendingRenameIndex_.isValid()) {
-                auto* me = static_cast<QMouseEvent*>(event);
-                if((me->position().toPoint() - labelPressPos_).manhattanLength() > QApplication::startDragDistance()) {
+                if((pt - labelPressPos_).manhattanLength() > QApplication::startDragDistance()) {
                     cancelPendingLabelRename();
                 }
             }
             break;
         }
+        case QEvent::Leave:
+            if(hoveredFreeIndex_.isValid()) {
+                const QRect oldRect = listView_->visualRect(hoveredFreeIndex_);
+                hoveredFreeIndex_ = QPersistentModelIndex();
+                updateViewportForRect(oldRect);
+            }
+            if(!hoveredStackHeaderKey_.isEmpty()) {
+                hoveredStackHeaderKey_.clear();
+                listView_->viewport()->unsetCursor();
+                listView_->viewport()->update();
+            }
+            break;
         case QEvent::MouseButtonRelease: {
             auto* me = static_cast<QMouseEvent*>(event);
+            const QPoint pt = me->position().toPoint();
+            if(freeMode && me->button() == Qt::LeftButton) {
+                hasDragGrabOffset_ = false;
+                if(freeMarqueeActive_) {
+                    const QRect prevRect = freeMarqueeRect_;
+                    freeMarqueeActive_ = false;
+                    freeMarqueeRect_ = QRect();
+                    freeMarqueeBaseSelection_.clear();
+                    updateViewportForRect(prevRect);
+                    return true;
+                }
+                if(freeDragCandidateIndex_.isValid()) {
+                    const QModelIndex clicked = freeDragCandidateIndex_;
+                    const bool wasDeferred = freeDeferSingleSelect_;
+                    const Qt::KeyboardModifiers mods = freePressModifiers_;
+                    freeDragCandidateIndex_ = QPersistentModelIndex();
+                    freeDeferSingleSelect_ = false;
+
+                    const Settings& settings = static_cast<Application*>(qApp)->settings();
+                    if(wasDeferred && mods == Qt::NoModifier) {
+                        const QModelIndexList sel = selectedIndexes();
+                        if(sel.size() > 1 && selectionModel()) {
+                            selectionModel()->setCurrentIndex(clicked, QItemSelectionModel::ClearAndSelect);
+                            cancelPendingLabelRename();
+                        }
+                        else if(settings.singleClick() && proxyModel_) {
+                            onFileClicked(Fm::FolderView::ActivatedClick, proxyModel_->fileInfoFromIndex(clicked));
+                        }
+                        else if(settings.clickLabelToRename()
+                                && delegate_
+                                && !delegate_->hasEditor()
+                                && sel.size() == 1
+                                && sel.constFirst() == clicked
+                                && !(proxyModel_ && volumeForFile(proxyModel_->fileInfoFromIndex(clicked)).has_value())
+                                && delegate_->isPointOnLabel(listView_->visualRect(clicked), font(), clicked, pt)) {
+                            pendingRenameIndex_ = QPersistentModelIndex(clicked);
+                            labelPressPos_ = pt;
+                            const int delay = std::max(320, QApplication::doubleClickInterval() + 40);
+                            labelRenameTimer_->start(delay);
+                        }
+                    }
+                    else if(settings.singleClick() && mods == Qt::NoModifier && proxyModel_) {
+                        if(freeModeIndexAt(pt) == clicked) {
+                            onFileClicked(Fm::FolderView::ActivatedClick, proxyModel_->fileInfoFromIndex(clicked));
+                        }
+                    }
+                    return true;
+                }
+                return true;
+            }
+            hasDragGrabOffset_ = false;
+            if(me->button() == Qt::LeftButton && !pressedStackHeaderKey_.isEmpty()) {
+                const QString key = pressedStackHeaderKey_;
+                pressedStackHeaderKey_.clear();
+                if(expandedStackHeaderAt(pt) == key && proxyModel_) {
+                    proxyModel_->setStackExpanded(key, false);
+                }
+                return true;
+            }
+            if(me->button() == Qt::LeftButton && !pendingExpandStackKey_.isEmpty()) {
+                const QString key = pendingExpandStackKey_;
+                pendingExpandStackKey_.clear();
+                const QModelIndex relIdx = listView_->indexAt(pt);
+                if(proxyModel_ && relIdx.isValid() && proxyModel_->isCollapsedStackIndex(relIdx)
+                   && relIdx.data(DesktopStackProxyModel::StackKeyRole).toString() == key
+                   && (pt - stackPressPos_).manhattanLength() <= QApplication::startDragDistance()) {
+                    proxyModel_->setStackExpanded(key, true);
+                    cancelPendingLabelRename();
+                    break;
+                }
+            }
             if(me->button() == Qt::LeftButton && pendingRenameIndex_.isValid() && delegate_) {
-                const QPoint pt = me->position().toPoint();
                 const QModelIndexList sel = selectedIndexes();
                 if(sel.size() == 1
                    && sel.constFirst() == pendingRenameIndex_
@@ -2070,23 +3014,93 @@ bool DesktopWindow::eventFilter(QObject* watched, QEvent* event) {
             cancelPendingLabelRename();
             break;
         }
-        case QEvent::MouseButtonDblClick:
-        case QEvent::DragEnter:
-        case QEvent::ContextMenu:
+        case QEvent::ContextMenu: {
             cancelPendingLabelRename();
+            auto* ce = static_cast<QContextMenuEvent*>(event);
+            if(freeMode) {
+                const Settings& settings = static_cast<Application*>(qApp)->settings();
+                const bool forceFolderMenu = settings.ctrlRightClick() && ce->modifiers().testFlag(Qt::ControlModifier);
+                QModelIndex hit;
+                if(!forceFolderMenu) {
+                    hit = (ce->reason() == QContextMenuEvent::Keyboard)
+                              ? listView_->currentIndex()
+                              : freeModeIndexAt(ce->pos());
+                }
+                if(hit.isValid() && proxyModel_) {
+                    if(QItemSelectionModel* selModel = selectionModel(); selModel && !selModel->isSelected(hit)) {
+                        selModel->setCurrentIndex(hit, QItemSelectionModel::ClearAndSelect);
+                    }
+                    onFileClicked(Fm::FolderView::ContextMenuClick, proxyModel_->fileInfoFromIndex(hit));
+                }
+                else {
+                    onFileClicked(Fm::FolderView::ContextMenuClick, nullptr);
+                }
+                return true;
+            }
+            const QString hdrKey = expandedStackHeaderAt(ce->pos());
+            if(!hdrKey.isEmpty() && proxyModel_) {
+                if(const auto group = proxyModel_->groupForKey(hdrKey); group.has_value()) {
+                    showStackContextMenu(*group, true);
+                    return true;
+                }
+            }
+            break;
+        }
+        case QEvent::MouseButtonDblClick: {
+            cancelPendingLabelRename();
+            pendingExpandStackKey_.clear();
+            pressedStackHeaderKey_.clear();
+            if(freeMode) {
+                auto* me = static_cast<QMouseEvent*>(event);
+                if(me->button() == Qt::LeftButton) {
+                    freeDragCandidateIndex_ = QPersistentModelIndex();
+                    freeDeferSingleSelect_ = false;
+                    freeMarqueeActive_ = false;
+                    freeMarqueeRect_ = QRect();
+                    const QModelIndex hit = freeModeIndexAt(me->position().toPoint());
+                    if(hit.isValid() && proxyModel_) {
+                        if(QItemSelectionModel* selModel = selectionModel(); selModel && !selModel->isSelected(hit)) {
+                            selModel->setCurrentIndex(hit, QItemSelectionModel::ClearAndSelect);
+                        }
+                        onFileClicked(Fm::FolderView::ActivatedClick, proxyModel_->fileInfoFromIndex(hit));
+                    }
+                    return true;
+                }
+            }
+            break;
+        }
+        case QEvent::DragEnter:
+            cancelPendingLabelRename();
+            pendingExpandStackKey_.clear();
+            pressedStackHeaderKey_.clear();
             break;
         case QEvent::Wheel:
             cancelPendingLabelRename();
             return true;
-        case QEvent::DragLeave:
+        case QEvent::DragLeave: {
+            const QRect prevDrop = dropRect_;
             dropRect_ = QRect();
-            listView_->viewport()->update();
+            updateViewportForRect(prevDrop);
             break;
-        case QEvent::ToolTip:
+        }
+        case QEvent::ToolTip: {
             if(static_cast<Application*>(qApp)->settings().desktopNoTooltip()) {
                 return true;
             }
+            if(freeMode) {
+                auto* he = static_cast<QHelpEvent*>(event);
+                const QModelIndex hit = freeModeIndexAt(he->pos());
+                if(hit.isValid()) {
+                    const QString tip = hit.data(Qt::ToolTipRole).toString();
+                    QToolTip::showText(he->globalPos(), tip, listView_->viewport());
+                }
+                else {
+                    QToolTip::hideText();
+                }
+                return true;
+            }
             break;
+        }
         default:
             break;
         }
@@ -2105,7 +3119,8 @@ void DesktopWindow::childDragMoveEvent(QDragMoveEvent* e) {
         bool dragOnSelf = false;
         if(e->source() == listView_ && e->modifiers() == Qt::NoModifier) {
             const QModelIndex curIdx = listView_->currentIndex();
-            dragOnSelf = (curIdx.isValid() && curIdx == dropIndex);
+            dragOnSelf = (curIdx.isValid() && curIdx == dropIndex)
+                         || (selectionModel() && selectionModel()->isSelected(dropIndex));
         }
         if(!dragOnSelf) {
             if(isTrash) {
@@ -2121,19 +3136,509 @@ void DesktopWindow::childDragMoveEvent(QDragMoveEvent* e) {
         }
     }
 
+    if(isFreePlacementActive() && e->source() == listView_) {
+        e->accept();
+    }
+
     if(oldDropRect != dropRect_) {
-        listView_->viewport()->update();
+        updateViewportForRect(oldDropRect.isNull() ? dropRect_ : (dropRect_.isNull() ? oldDropRect : oldDropRect.united(dropRect_)));
     }
 }
 
-void DesktopWindow::paintDropIndicator() {
+QString DesktopWindow::expandedStackHeaderAt(const QPoint& pos) const {
+    for(const ExpandedStackVisual& vis : expandedStackVisuals_) {
+        if(vis.headerRect.contains(pos)) {
+            return vis.key;
+        }
+    }
+    return QString();
+}
+
+void DesktopWindow::paintExpandedStacks() {
+    if(expandedStackVisuals_.isEmpty() || !delegate_ || !listView_ || !listView_->viewport()) {
+        return;
+    }
+    const DesktopTheme& theme = delegate_->theme();
+    const qreal padX = 2.5;
+    const qreal padY = std::max<qreal>(2.5, listView_->spacing() * 0.5 + 1.5);
+    const qreal haloRadius = 12.0;
+
+    QPainter painter(listView_->viewport());
+    painter.setRenderHint(QPainter::Antialiasing, true);
+
+    const QColor haloFill = theme.isDark ? QColor(24, 28, 38, 72) : QColor(255, 255, 255, 62);
+    const QColor haloBorder = theme.isDark ? QColor(255, 255, 255, 42) : QColor(255, 255, 255, 118);
+
+    for(const ExpandedStackVisual& vis : expandedStackVisuals_) {
+        QPainterPath halo;
+        halo.setFillRule(Qt::WindingFill);
+        halo.addRoundedRect(QRectF(vis.headerRect).adjusted(-padX, -padY, padX, padY), haloRadius, haloRadius);
+        for(const QRect& mr : vis.memberRects) {
+            QPainterPath cellPath;
+            cellPath.addRoundedRect(QRectF(mr).adjusted(-padX, -padY, padX, padY), haloRadius, haloRadius);
+            halo = halo.united(cellPath);
+        }
+
+        painter.save();
+        painter.setBrush(haloFill);
+        painter.setPen(QPen(haloBorder, 1.0));
+        painter.drawPath(halo);
+        painter.restore();
+
+        delegate_->paintExpandedStackHeader(
+            &painter,
+            vis.headerRect,
+            font(),
+            vis.title,
+            vis.count,
+            vis.key == hoveredStackHeaderKey_);
+    }
+}
+
+bool DesktopWindow::isFreePlacementActive() const {
+    if(desktopHideItems_ || !proxyModel_ || proxyModel_->stacksEnabled()) {
+        return false;
+    }
+    const auto* app = static_cast<Application*>(qApp);
+    return app && app->settings().arrangeMode() == ArrangeMode::Free;
+}
+
+void DesktopWindow::invalidateFreeVisualOrder() {
+    freeVisualOrderDirty_ = true;
+}
+
+void DesktopWindow::updateViewportForRect(const QRect& rect) {
+    if(!rect.isNull() && !rect.isEmpty() && listView_ && listView_->viewport()) {
+        listView_->viewport()->update(rect.adjusted(-kDirtyPadPx, -kDirtyPadPx, kDirtyPadPx, kDirtyPadPx));
+    }
+}
+
+void DesktopWindow::updateViewportForIndexes(const QModelIndexList& indexes) {
+    if(indexes.isEmpty() || !listView_ || !listView_->viewport()) {
+        return;
+    }
+    QRegion dirty;
+    for(const QModelIndex& idx : indexes) {
+        if(!idx.isValid() || idx.column() != 0) {
+            continue;
+        }
+        const QRect vr = listView_->visualRect(idx);
+        if(!vr.isEmpty()) {
+            dirty += vr.adjusted(-kDirtyPadPx, -kDirtyPadPx, kDirtyPadPx, kDirtyPadPx);
+        }
+    }
+    if(!dirty.isEmpty()) {
+        listView_->viewport()->update(dirty);
+    }
+}
+
+const std::vector<int>& DesktopWindow::freeModeVisualOrder() const {
+    if(!freeVisualOrderDirty_) {
+        return freeVisualOrderCache_;
+    }
+    freeVisualOrderCache_.clear();
+    freeVisualOrderDirty_ = false;
+    if(!proxyModel_) {
+        return freeVisualOrderCache_;
+    }
+    const int rowCount = proxyModel_->rowCount();
+    std::vector<std::string> rowNames;
+    rowNames.reserve(static_cast<size_t>(rowCount));
+    std::unordered_set<std::string> selectedNames;
+    QItemSelectionModel* selModel = selectionModel();
+
+    for(int r = 0; r < rowCount; ++r) {
+        const QModelIndex idx = proxyModel_->index(r, 0);
+        const auto info = proxyModel_->fileInfoFromIndex(idx);
+        const std::string name = info ? info->name() : std::string();
+        if(selModel && selModel->isSelected(idx) && !name.empty()) {
+            selectedNames.insert(name);
+        }
+        rowNames.push_back(name);
+    }
+    freeVisualOrderCache_ = IconLayoutEngine::computeVisualOrder(rowNames, itemZOrder_, selectedNames);
+    return freeVisualOrderCache_;
+}
+
+QModelIndex DesktopWindow::freeModeIndexAt(const QPoint& pos) const {
+    if(!proxyModel_ || !listView_) {
+        return QModelIndex();
+    }
+    const std::vector<int>& order = freeModeVisualOrder();
+    if(!delegate_) {
+        for(auto it = order.rbegin(); it != order.rend(); ++it) {
+            const QModelIndex idx = proxyModel_->index(*it, 0);
+            if(listView_->visualRect(idx).contains(pos)) {
+                return idx;
+            }
+        }
+        return QModelIndex();
+    }
+
+    const QFont viewFont = listView_->font();
+    // Pass 1: strict tight non-transparent icon bounds + individual label line pills so partially
+    // exposed icons peeking beneath another icon's transparent margin remain selectable.
+    for(auto it = order.rbegin(); it != order.rend(); ++it) {
+        const QModelIndex idx = proxyModel_->index(*it, 0);
+        const QRect vr = listView_->visualRect(idx);
+        if(vr.contains(pos) && delegate_->isPointOnItem(vr, viewFont, idx, pos, true)) {
+            return idx;
+        }
+    }
+    // Pass 2: forgiving backing plate + narrow icon-label seam for isolated edges.
+    for(auto it = order.rbegin(); it != order.rend(); ++it) {
+        const QModelIndex idx = proxyModel_->index(*it, 0);
+        const QRect vr = listView_->visualRect(idx);
+        if(vr.contains(pos) && delegate_->isPointOnItem(vr, viewFont, idx, pos, false)) {
+            return idx;
+        }
+    }
+    return QModelIndex();
+}
+
+QPixmap DesktopWindow::renderFreeDragPixmap(
+    const QModelIndexList& selected,
+    const QModelIndex& primaryIdx,
+    const QPoint& pressPos,
+    QPoint* outHotSpot) const {
+
+    if(outHotSpot) {
+        *outHotSpot = QPoint(0, 0);
+    }
+    if(selected.isEmpty() || !listView_ || !delegate_ || !proxyModel_) {
+        return QPixmap();
+    }
+
+    const qreal dpr = std::max<qreal>(1.0, devicePixelRatioF());
+    QStyleOptionViewItem baseOpt;
+    baseOpt.initFrom(listView_);
+    baseOpt.font = listView_->font();
+    baseOpt.fontMetrics = QFontMetrics(baseOpt.font);
+    baseOpt.palette = listView_->palette();
+    baseOpt.decorationSize = listView_->iconSize();
+    baseOpt.decorationPosition = QStyleOptionViewItem::Top;
+    baseOpt.decorationAlignment = Qt::AlignCenter;
+    baseOpt.displayAlignment = Qt::AlignCenter;
+    baseOpt.showDecorationSelected = true;
+    baseOpt.widget = listView_;
+    baseOpt.locale = listView_->locale();
+    baseOpt.direction = listView_->layoutDirection();
+    baseOpt.state = QStyle::State_Enabled | QStyle::State_Active | QStyle::State_Selected;
+
+    QRect unionRect;
+    std::unordered_set<int> selectedRows;
+    selectedRows.reserve(static_cast<size_t>(selected.size()));
+    for(const QModelIndex& idx : selected) {
+        if(!idx.isValid() || idx.column() != 0) {
+            continue;
+        }
+        const QRect vr = listView_->visualRect(idx);
+        if(!vr.isEmpty()) {
+            unionRect = unionRect.isNull() ? vr : unionRect.united(vr);
+            selectedRows.insert(idx.row());
+        }
+    }
+    if(unionRect.isEmpty() || selectedRows.empty()) {
+        return QPixmap();
+    }
+
+    // Small/clustered selections render at exact 1:1 relative geometry with pixel-locked hotspot
+    // so Wayland compositor hardware-composites the floating icons smoothly at native frame rate.
+    if(unionRect.width() <= kMaxFullDragPixmapExtent
+       && unionRect.height() <= kMaxFullDragPixmapExtent
+       && static_cast<int>(selectedRows.size()) <= kMaxFullDragPixmapItems) {
+        const QRect padded = unionRect.adjusted(-2, -2, 2, 2);
+        QPixmap pm(
+            std::max(1, static_cast<int>(std::ceil(padded.width() * dpr))),
+            std::max(1, static_cast<int>(std::ceil(padded.height() * dpr))));
+        pm.setDevicePixelRatio(dpr);
+        pm.fill(Qt::transparent);
+
+        QPainter painter(&pm);
+        painter.setRenderHint(QPainter::Antialiasing, true);
+        painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
+        painter.setOpacity(0.88);
+        painter.translate(-padded.topLeft());
+
+        const std::vector<int>& order = freeModeVisualOrder();
+        for(int row : order) {
+            if(!selectedRows.contains(row)) {
+                continue;
+            }
+            const QModelIndex idx = proxyModel_->index(row, 0);
+            QStyleOptionViewItem opt = baseOpt;
+            opt.rect = listView_->visualRect(idx);
+            delegate_->paint(&painter, opt, idx);
+        }
+        painter.end();
+
+        if(outHotSpot) {
+            const QPoint raw = pressPos - padded.topLeft();
+            *outHotSpot = QPoint(
+                std::clamp(raw.x(), 0, std::max(0, padded.width() - 1)),
+                std::clamp(raw.y(), 0, std::max(0, padded.height() - 1)));
+        }
+        return pm;
+    }
+
+    // Wide or large multi-selections render as a compact macOS-style fanned cluster + count badge
+    // to avoid uploading giant full-screen SHM drag buffers.
+    const QModelIndex frontIdx = primaryIdx.isValid() ? primaryIdx : selected.constFirst();
+    const QRect frontRect = listView_->visualRect(frontIdx);
+    const QSize cellSz = frontRect.isEmpty() ? delegate_->computeCellSize(listView_->font()) : frontRect.size();
+    constexpr int kPad = 14;
+    const QSize logicalSz(cellSz.width() + kPad * 2, cellSz.height() + kPad * 2);
+
+    QPixmap pm(
+        std::max(1, static_cast<int>(std::ceil(logicalSz.width() * dpr))),
+        std::max(1, static_cast<int>(std::ceil(logicalSz.height() * dpr))));
+    pm.setDevicePixelRatio(dpr);
+    pm.fill(Qt::transparent);
+
+    QModelIndexList layers;
+    layers.append(frontIdx);
+    for(const QModelIndex& idx : selected) {
+        if(idx.isValid() && idx.column() == 0 && idx != frontIdx) {
+            layers.append(idx);
+            if(layers.size() >= 3) {
+                break;
+            }
+        }
+    }
+
+    static constexpr qreal kAngles[3] = {0.0, 6.0, -6.5};
+    static constexpr qreal kDx[3] = {0.0, 5.0, -5.0};
+    static constexpr qreal kDy[3] = {0.0, -3.0, -5.0};
+    static constexpr qreal kAlpha[3] = {0.92, 0.72, 0.56};
+
+    QPainter painter(&pm);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
+    const QPointF center(logicalSz.width() * 0.5, logicalSz.height() * 0.5);
+    const QRect localCell(0, 0, cellSz.width(), cellSz.height());
+
+    for(int i = layers.size() - 1; i >= 0; --i) {
+        painter.save();
+        painter.setOpacity(kAlpha[i]);
+        painter.translate(center.x() + kDx[i], center.y() + kDy[i]);
+        painter.rotate(kAngles[i]);
+        painter.translate(-cellSz.width() * 0.5, -cellSz.height() * 0.5);
+        QStyleOptionViewItem opt = baseOpt;
+        opt.rect = localCell;
+        delegate_->paint(&painter, opt, layers.at(i));
+        painter.restore();
+    }
+
+    const QRectF badgeBounds(kPad, kPad, cellSz.width(), cellSz.height());
+    delegate_->drawCountBadge(&painter, badgeBounds, static_cast<int>(selectedRows.size()), true);
+    painter.end();
+
+    if(outHotSpot) {
+        const QPoint rel = frontRect.isEmpty() ? QPoint(cellSz.width() / 2, cellSz.height() / 2)
+                                               : (pressPos - frontRect.topLeft());
+        *outHotSpot = QPoint(
+            std::clamp(rel.x() + kPad, 0, std::max(0, logicalSz.width() - 1)),
+            std::clamp(rel.y() + kPad, 0, std::max(0, logicalSz.height() - 1)));
+    }
+    return pm;
+}
+
+void DesktopWindow::startFreeDrag(const QModelIndex& primaryIdx) {
+    if(!listView_ || !proxyModel_ || !primaryIdx.isValid()) {
+        hasDragGrabOffset_ = false;
+        return;
+    }
+
+    if(QItemSelectionModel* selModel = selectionModel()) {
+        if(!selModel->isSelected(primaryIdx)) {
+            selModel->setCurrentIndex(primaryIdx, QItemSelectionModel::ClearAndSelect);
+        }
+        else {
+            selModel->setCurrentIndex(primaryIdx, QItemSelectionModel::Current);
+        }
+    }
+
+    QModelIndexList selected;
+    for(const QModelIndex& idx : selectedIndexes()) {
+        if(idx.isValid() && idx.column() == 0) {
+            selected.append(idx);
+        }
+    }
+    if(selected.isEmpty()) {
+        selected.append(primaryIdx);
+    }
+
+    QMimeData* mime = proxyModel_->mimeData(selected);
+    if(!mime) {
+        mime = new QMimeData();
+    }
+    mime->setData(QLatin1String(kInternalDragMimeType), QByteArrayLiteral("1"));
+
+    QPoint hotSpot;
+    const QPixmap dragPixmap = renderFreeDragPixmap(selected, primaryIdx, freePressPos_, &hotSpot);
+
+    freeDraggedNames_.clear();
+    freeDraggedNames_.reserve(static_cast<size_t>(selected.size()));
+    QRect draggedUnion;
+    for(const QModelIndex& idx : std::as_const(selected)) {
+        if(const auto info = proxyModel_->fileInfoFromIndex(idx)) {
+            freeDraggedNames_.insert(info->name());
+        }
+        const QRect vr = listView_->visualRect(idx);
+        if(!vr.isEmpty()) {
+            draggedUnion = draggedUnion.isNull() ? vr : draggedUnion.united(vr);
+        }
+    }
+    updateViewportForRect(draggedUnion);
+
+    auto* drag = new QDrag(listView_);
+    drag->setMimeData(mime);
+    if(!dragPixmap.isNull()) {
+        drag->setPixmap(dragPixmap);
+        drag->setHotSpot(hotSpot);
+    }
+
+    drag->exec(Qt::CopyAction | Qt::MoveAction | Qt::LinkAction, Qt::MoveAction);
+
+    const bool hadDragged = !freeDraggedNames_.empty();
+    freeDraggedNames_.clear();
+    hasDragGrabOffset_ = false;
+    freeDeferSingleSelect_ = false;
+    freeDragCandidateIndex_ = QPersistentModelIndex();
+    if(hadDragged) {
+        updateViewportForRect(draggedUnion);
+    }
+    if(!dropRect_.isNull()) {
+        const QRect prevDrop = dropRect_;
+        dropRect_ = QRect();
+        updateViewportForRect(prevDrop);
+    }
+}
+
+void DesktopWindow::paintFreePlacementItems(QPainter* painter, const QRegion& dirtyRegion) {
+    if(!painter || !proxyModel_ || !listView_ || !delegate_) {
+        return;
+    }
+    const std::vector<int>& order = freeModeVisualOrder();
+    QItemSelectionModel* selModel = selectionModel();
+    const QModelIndex curIdx = listView_->currentIndex();
+    const bool viewEnabled = listView_->isEnabled();
+    const bool viewFocused = listView_->hasFocus();
+    const bool windowActive = isActiveWindow() || viewFocused;
+    const bool hasActiveDrag = !freeDraggedNames_.empty();
+
+    QStyleOptionViewItem baseOpt;
+    baseOpt.initFrom(listView_);
+    baseOpt.font = listView_->font();
+    baseOpt.fontMetrics = QFontMetrics(baseOpt.font);
+    baseOpt.palette = listView_->palette();
+    baseOpt.decorationSize = listView_->iconSize();
+    baseOpt.decorationPosition = QStyleOptionViewItem::Top;
+    baseOpt.decorationAlignment = Qt::AlignCenter;
+    baseOpt.displayAlignment = Qt::AlignCenter;
+    baseOpt.showDecorationSelected = true;
+    baseOpt.widget = listView_;
+    baseOpt.locale = listView_->locale();
+    baseOpt.direction = listView_->layoutDirection();
+
+    for(int row : order) {
+        const QModelIndex idx = proxyModel_->index(row, 0);
+        const QRect vr = listView_->visualRect(idx);
+        if(vr.isEmpty() || (!dirtyRegion.isEmpty() && !dirtyRegion.intersects(vr))) {
+            continue;
+        }
+        QStyleOptionViewItem opt = baseOpt;
+        opt.rect = vr;
+        opt.state = QStyle::State_None;
+        if(viewEnabled) {
+            opt.state |= QStyle::State_Enabled;
+        }
+        if(windowActive) {
+            opt.state |= QStyle::State_Active;
+        }
+        if(selModel && selModel->isSelected(idx)) {
+            opt.state |= QStyle::State_Selected;
+        }
+        if(viewFocused && curIdx == idx) {
+            opt.state |= QStyle::State_HasFocus;
+        }
+        if(hoveredFreeIndex_.isValid() && hoveredFreeIndex_ == idx) {
+            opt.state |= QStyle::State_MouseOver;
+        }
+        if(hasActiveDrag) {
+            const auto info = proxyModel_->fileInfoFromIndex(idx);
+            if(info && freeDraggedNames_.contains(info->name())) {
+                painter->save();
+                painter->setOpacity(0.28);
+                delegate_->paint(painter, opt, idx);
+                painter->restore();
+                continue;
+            }
+        }
+        delegate_->paint(painter, opt, idx);
+    }
+}
+
+void DesktopWindow::updateFreeMarqueeSelection(const QRect& marqueeRect) {
+    QItemSelectionModel* selModel = selectionModel();
+    if(!selModel || !proxyModel_ || !listView_) {
+        return;
+    }
+    QItemSelection hitSel;
+    if(!marqueeRect.isEmpty()) {
+        const int rowCount = proxyModel_->rowCount();
+        const QFont viewFont = listView_->font();
+        for(int r = 0; r < rowCount; ++r) {
+            const QModelIndex idx = proxyModel_->index(r, 0);
+            const QRect vr = listView_->visualRect(idx);
+            const bool hit = delegate_
+                                 ? delegate_->intersectsMarquee(vr, viewFont, idx, marqueeRect)
+                                 : vr.intersects(marqueeRect);
+            if(hit) {
+                hitSel.select(idx, idx);
+            }
+        }
+    }
+
+    if(freePressModifiers_.testFlag(Qt::ControlModifier)) {
+        QItemSelection combined = freeMarqueeBaseSelection_;
+        combined.merge(hitSel, QItemSelectionModel::Toggle);
+        selModel->select(combined, QItemSelectionModel::ClearAndSelect);
+    }
+    else if(freePressModifiers_.testFlag(Qt::ShiftModifier)) {
+        QItemSelection combined = freeMarqueeBaseSelection_;
+        combined.merge(hitSel, QItemSelectionModel::Select);
+        selModel->select(combined, QItemSelectionModel::ClearAndSelect);
+    }
+    else {
+        selModel->select(hitSel, QItemSelectionModel::ClearAndSelect);
+    }
+}
+
+void DesktopWindow::resetFreeInteractionState() {
+    hoveredFreeIndex_ = QPersistentModelIndex();
+    freeDragCandidateIndex_ = QPersistentModelIndex();
+    freeDeferSingleSelect_ = false;
+    freeMarqueeActive_ = false;
+    freeMarqueeRect_ = QRect();
+    freeMarqueeBaseSelection_.clear();
+    freeDraggedNames_.clear();
+    hasDragGrabOffset_ = false;
+    invalidateFreeVisualOrder();
+}
+
+void DesktopWindow::paintDropIndicator(QPainter* existingPainter) {
     if(dropRect_.isNull()) {
         return;
     }
-    QPainter painter(listView_->viewport());
     QStyleOption opt;
     opt.initFrom(listView_->viewport());
     opt.rect = dropRect_;
+    if(existingPainter) {
+        style()->drawPrimitive(QStyle::PE_IndicatorItemViewItemDrop, &opt, existingPainter, listView_);
+        return;
+    }
+    QPainter painter(listView_->viewport());
     style()->drawPrimitive(QStyle::PE_IndicatorItemViewItemDrop, &opt, &painter, listView_);
 }
 
@@ -2144,10 +3649,15 @@ void DesktopWindow::childDropEvent(QDropEvent* e) {
     bool moveItem = false;
 
     if(e->source() == listView_ && e->modifiers() == Qt::NoModifier) {
-        if(mimeData->hasFormat(QStringLiteral("application/x-qabstractitemmodeldatalist"))) {
+        const bool isInternalDrag = mimeData->hasFormat(QStringLiteral("application/x-qabstractitemmodeldatalist"))
+                                    || mimeData->hasFormat(QLatin1String(kInternalDragMimeType));
+        if(isInternalDrag) {
             bool isTrash = false;
             const QModelIndex dropIndex = indexForPos(&isTrash, e->position().toPoint(), cfg);
-            if(dropIndex.isValid() && curIdx.isValid() && curIdx != dropIndex) {
+            const bool droppedOnSelf = dropIndex.isValid()
+                                       && ((curIdx.isValid() && curIdx == dropIndex)
+                                           || (selectionModel() && selectionModel()->isSelected(dropIndex)));
+            if(dropIndex.isValid() && curIdx.isValid() && !droppedOnSelf) {
                 if(auto file = proxyModel_->fileInfoFromIndex(dropIndex)) {
                     if(!file->isDir()) {
                         if(isTrash) {
@@ -2155,7 +3665,7 @@ void DesktopWindow::childDropEvent(QDropEvent* e) {
                             Fm::FilePathList trashPaths;
                             QStringList ejectUris;
                             for(const auto& item : selFiles) {
-                                if(!item) {
+                                if(!item || (proxyModel_ && proxyModel_->isCollapsedStackFile(item->name()))) {
                                     continue;
                                 }
                                 if(const auto draggedVol = volumeForFile(item); draggedVol.has_value()) {
@@ -2215,14 +3725,29 @@ void DesktopWindow::childDropEvent(QDropEvent* e) {
     if(moveItem) {
         e->accept();
         dropRect_ = QRect();
-        if(cfg.arrangeMode == ArrangeMode::KeepSorted) {
+        const bool usedGrabOffset = hasDragGrabOffset_;
+        const QPoint grabOffset = dragGrabOffset_;
+        hasDragGrabOffset_ = false;
+
+        if((proxyModel_ && proxyModel_->stacksEnabled()) || cfg.arrangeMode == ArrangeMode::KeepSorted) {
             queueRelayout();
             return;
         }
 
+        if(cfg.arrangeMode == ArrangeMode::Free) {
+            // Preserve current visual positions of untouched icons when dragging freely (macOS Finder behavior).
+            captureUnpinnedPositionsToCustom(cfg);
+        }
+
         const QPoint dropPos = e->position().toPoint();
         if(curIdx.isValid() && !cfg.workArea.isEmpty()) {
-            const QPoint curPoint = listView_->visualRect(curIdx).topLeft();
+            const QRect curVisualRect = listView_->visualRect(curIdx);
+            const QPoint curPoint = curVisualRect.topLeft();
+            const int curXOffset = (cfg.cellSize.width() - curVisualRect.width()) / 2;
+            const QPoint anchorOffset = (cfg.arrangeMode == ArrangeMode::Free && usedGrabOffset)
+                                            ? (grabOffset + QPoint(curXOffset, 0))
+                                            : QPoint(cfg.cellSize.width() / 2, cfg.cellSize.height() / 2);
+
             QModelIndexList selected = selectedIndexes();
             bool reachedLastCell = false;
             QPoint nextPos = dropPos;
@@ -2239,7 +3764,7 @@ void DesktopWindow::childDropEvent(QDropEvent* e) {
             }
 
             if(auto primaryFile = proxyModel_->fileInfoFromIndex(curIdx)) {
-                QPoint pos = dropPos - QPoint(cfg.cellSize.width() / 2, cfg.cellSize.height() / 2);
+                QPoint pos = dropPos - anchorOffset;
                 draggedFiles.erase(primaryFile->name());
                 reachedLastCell = IconLayoutEngine::placeStickyItem(
                     cfg, primaryFile->name(), pos, customItemPos_, reachedLastCell, pinnedFiles, draggedFiles);
@@ -2265,9 +3790,10 @@ void DesktopWindow::childDropEvent(QDropEvent* e) {
                 if(!file) {
                     continue;
                 }
-                QPoint itemDropPos = dropPos
-                                     - QPoint(cfg.cellSize.width() / 2, cfg.cellSize.height() / 2)
-                                     + (listView_->visualRect(idx).topLeft() - curPoint);
+                const QRect vr = listView_->visualRect(idx);
+                const int itemXOffset = (cfg.cellSize.width() - vr.width()) / 2;
+                QPoint itemDropPos = dropPos - anchorOffset + (vr.topLeft() - curPoint)
+                                     + QPoint(curXOffset - itemXOffset, 0);
                 if(!cfg.workArea.contains(itemDropPos) && cfg.arrangeMode != ArrangeMode::Free) {
                     itemDropPos = nextPos;
                 }
@@ -2276,6 +3802,64 @@ void DesktopWindow::childDropEvent(QDropEvent* e) {
                     cfg, file->name(), itemDropPos, customItemPos_, reachedLastCell, pinnedFiles, draggedFiles);
                 nextPos = itemDropPos;
                 pinnedFiles.insert(file->name());
+            }
+
+            if(cfg.arrangeMode == ArrangeMode::Free) {
+                // Raise dragged items above all others, keeping relative z-order among peers
+                // and putting the primary dragged icon on the very top.
+                std::vector<std::string> movedNames;
+                movedNames.reserve(static_cast<size_t>(selected.size()) + 1);
+                std::string primaryName;
+                if(auto primaryFile = proxyModel_->fileInfoFromIndex(curIdx)) {
+                    primaryName = primaryFile->name();
+                }
+                for(const QModelIndex& idx : std::as_const(selected)) {
+                    if(auto file = proxyModel_->fileInfoFromIndex(idx); file && file->name() != primaryName) {
+                        movedNames.push_back(file->name());
+                    }
+                }
+                std::stable_sort(movedNames.begin(), movedNames.end(), [this](const std::string& a, const std::string& b) {
+                    const auto za = itemZOrder_.contains(a) ? itemZOrder_.at(a) : 0;
+                    const auto zb = itemZOrder_.contains(b) ? itemZOrder_.at(b) : 0;
+                    return za < zb;
+                });
+                if(!primaryName.empty()) {
+                    movedNames.push_back(primaryName);
+                }
+                IconLayoutEngine::raiseInZOrder(itemZOrder_, movedNames);
+                invalidateFreeVisualOrder();
+
+                // Apply updated pixel positions directly and repaint only old+new bounds
+                // to avoid queueRelayout()'s full-screen redraw, disk QFile::exists() scan, and flicker.
+                QRegion dirty;
+                for(const QModelIndex& idx : std::as_const(selected)) {
+                    const auto file = proxyModel_->fileInfoFromIndex(idx);
+                    if(!file) {
+                        continue;
+                    }
+                    const auto posIt = customItemPos_.find(file->name());
+                    if(posIt == customItemPos_.cend()) {
+                        continue;
+                    }
+                    const QRect oldVr = listView_->visualRect(idx);
+                    if(!oldVr.isEmpty()) {
+                        dirty += oldVr.adjusted(-kDirtyPadPx, -kDirtyPadPx, kDirtyPadPx, kDirtyPadPx);
+                    }
+                    const QVariant sizeHint = idx.data(Qt::SizeHintRole);
+                    const int visualWidth = sizeHint.isValid() ? sizeHint.toSize().width() : cfg.cellSize.width();
+                    const int xOffset = (cfg.cellSize.width() - visualWidth) / 2;
+                    listView_->setPositionForIndex(posIt->second + QPoint(xOffset, 0), idx);
+                    const QRect newVr = listView_->visualRect(idx);
+                    if(!newVr.isEmpty()) {
+                        dirty += newVr.adjusted(-kDirtyPadPx, -kDirtyPadPx, kDirtyPadPx, kDirtyPadPx);
+                    }
+                }
+                freeDraggedNames_.clear();
+                storeCustomPos();
+                if(!dirty.isEmpty()) {
+                    listView_->viewport()->update(dirty);
+                }
+                return;
             }
         }
         storeCustomPos();
@@ -2332,8 +3916,60 @@ void DesktopWindow::childDropEvent(QDropEvent* e) {
         }
     }
 
+    // Handle direct drops onto overlapping folders in Free mode using z-ordered hit-testing
+    // so QListView::indexAt() cannot misroute the drop to a folder hidden underneath.
+    if(isFreePlacementActive() && dropIndex.isValid()) {
+        if(auto targetDir = proxyModel_->fileInfoFromIndex(dropIndex); targetDir && targetDir->isDir()) {
+            const bool internal = (e->source() == listView_);
+            const bool ontoSelected = internal && selectionModel() && selectionModel()->isSelected(dropIndex);
+            if(!ontoSelected) {
+                Fm::FilePathList srcPaths;
+                if(internal) {
+                    const auto selFiles = selectedFiles();
+                    srcPaths.reserve(selFiles.size());
+                    for(const auto& item : selFiles) {
+                        if(item && item->name() != targetDir->name() && !volumeForFile(item).has_value()) {
+                            srcPaths.push_back(item->path());
+                        }
+                    }
+                }
+                else if(mimeData->hasUrls()) {
+                    const QString targetUri = QString::fromUtf8(targetDir->path().uri().get());
+                    const QList<QUrl> urls = mimeData->urls();
+                    for(const QUrl& url : urls) {
+                        const QString uri = url.toString();
+                        if(!uri.isEmpty() && uri != targetUri) {
+                            srcPaths.push_back(Fm::FilePath::fromUri(uri.toUtf8().constData()));
+                        }
+                    }
+                }
+                if(!srcPaths.empty()) {
+                    e->accept();
+                    const Qt::KeyboardModifiers mods = e->modifiers();
+                    if(mods.testFlag(Qt::ControlModifier) && mods.testFlag(Qt::ShiftModifier)) {
+                        Fm::FileOperation::symlinkFiles(srcPaths, targetDir->path(), this);
+                    }
+                    else if(mods.testFlag(Qt::ControlModifier)) {
+                        Fm::FileOperation::copyFiles(srcPaths, targetDir->path(), this);
+                    }
+                    else {
+                        Fm::FileOperation::moveFiles(srcPaths, targetDir->path(), this);
+                    }
+                    QTimer::singleShot(0, listView_, [this] {
+                        dropRect_ = QRect();
+                        listView_->viewport()->update();
+                    });
+                    return;
+                }
+            }
+        }
+    }
+
     // Snapshot positions before delegating external drop; finalized in onDecidingDrop().
-    storeCustomPos(false);
+    const Settings& settings = static_cast<Application*>(qApp)->settings();
+    if(!settings.useStacks() && cfg.arrangeMode != ArrangeMode::KeepSorted) {
+        storeCustomPos(false);
+    }
     Fm::FolderView::childDropEvent(e);
 
     dropRect_ = QRect();
@@ -2345,7 +3981,7 @@ void DesktopWindow::childDropEvent(QDropEvent* e) {
         }
     }
 
-    if(cfg.arrangeMode != ArrangeMode::KeepSorted && !cfg.workArea.isEmpty() && mimeData->hasUrls()) {
+    if(!settings.useStacks() && cfg.arrangeMode != ArrangeMode::KeepSorted && !cfg.workArea.isEmpty() && mimeData->hasUrls()) {
         const QString desktopDir = XdgDir::readDesktopDir() + QLatin1Char('/');
         QPoint dropPos = e->position().toPoint() - QPoint(cfg.cellSize.width() / 2, cfg.cellSize.height() / 2);
         bool reachedLastCell = false;
@@ -2354,6 +3990,7 @@ void DesktopWindow::childDropEvent(QDropEvent* e) {
             pinnedFiles.insert("trash-can.desktop");
         }
         const QList<QUrl> urls = mimeData->urls();
+        std::vector<std::string> droppedNames;
         for(const QUrl& url : urls) {
             const QString name = url.fileName();
             if(!name.isEmpty() && !QFile::exists(desktopDir + name)) {
@@ -2361,12 +3998,21 @@ void DesktopWindow::childDropEvent(QDropEvent* e) {
                 reachedLastCell = IconLayoutEngine::placeStickyItem(
                     cfg, key, dropPos, customItemPos_, reachedLastCell, pinnedFiles);
                 pinnedFiles.insert(key);
+                droppedNames.push_back(key);
             }
+        }
+        if(cfg.arrangeMode == ArrangeMode::Free && !droppedNames.empty()) {
+            IconLayoutEngine::raiseInZOrder(itemZOrder_, droppedNames);
+            invalidateFreeVisualOrder();
         }
     }
 }
 
 void DesktopWindow::onDecidingDrop(bool accepted) {
+    const Settings& settings = static_cast<Application*>(qApp)->settings();
+    if(settings.useStacks() || settings.arrangeMode() == ArrangeMode::KeepSorted) {
+        return;
+    }
     if(accepted) {
         storeCustomPos();
     }
@@ -2381,6 +4027,18 @@ QModelIndex DesktopWindow::indexForPos(bool* isTrash, const QPoint& pos, const L
     }
     if(layoutCfg.workArea.isEmpty()) {
         return QModelIndex();
+    }
+
+    if(layoutCfg.arrangeMode == ArrangeMode::Free) {
+        const QModelIndex directIdx = freeModeIndexAt(pos);
+        if(directIdx.isValid() && directIdx.model()) {
+            const QVariant data = directIdx.model()->data(directIdx, Fm::FolderModel::Role::FileInfoRole);
+            const auto info = data.value<std::shared_ptr<const Fm::FileInfo>>();
+            if(isTrash && isTrashCan(info)) {
+                *isTrash = true;
+            }
+        }
+        return directIdx;
     }
 
     // Treat the entire grid cell containing the Trash icon as a valid drop target.

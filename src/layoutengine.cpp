@@ -288,6 +288,16 @@ std::unordered_map<std::string, QPoint> IconLayoutEngine::computeLayout(
     return result;
 }
 
+std::unordered_map<std::string, QPoint> IconLayoutEngine::computeCleanUpPositions(
+    const LayoutConfig& cfg,
+    const std::vector<LayoutItem>& orderedItems) {
+
+    LayoutConfig gridCfg = cfg;
+    gridCfg.arrangeMode = ArrangeMode::KeepSorted;
+    std::unordered_map<std::string, QPoint> unusedCustom;
+    return computeLayout(gridCfg, orderedItems, unusedCustom, false);
+}
+
 bool IconLayoutEngine::placeStickyItem(
     const LayoutConfig& cfg,
     const std::string& file,
@@ -399,6 +409,84 @@ bool IconLayoutEngine::placeStickyItemImpl(
     }
 
     return reachedLastCell;
+}
+
+void IconLayoutEngine::raiseInZOrder(
+    std::unordered_map<std::string, std::uint64_t>& zOrder,
+    const std::vector<std::string>& movedFiles) {
+    if(movedFiles.empty()) {
+        return;
+    }
+    std::uint64_t maxZ = 0;
+    for(const auto& entry : zOrder) {
+        if(entry.second > maxZ) {
+            maxZ = entry.second;
+        }
+    }
+    for(const std::string& file : movedFiles) {
+        if(file.empty()) {
+            continue;
+        }
+        zOrder[file] = ++maxZ;
+    }
+}
+
+void IconLayoutEngine::compactZOrder(std::unordered_map<std::string, std::uint64_t>& zOrder) {
+    std::vector<std::pair<std::uint64_t, std::string>> ordered;
+    ordered.reserve(zOrder.size());
+    for(const auto& entry : zOrder) {
+        if(!entry.first.empty() && entry.second > 0) {
+            ordered.emplace_back(entry.second, entry.first);
+        }
+    }
+    std::sort(ordered.begin(), ordered.end(), [](const auto& a, const auto& b) {
+        if(a.first != b.first) {
+            return a.first < b.first;
+        }
+        return a.second < b.second;
+    });
+    zOrder.clear();
+    zOrder.reserve(ordered.size());
+    std::uint64_t rank = 0;
+    for(const auto& entry : ordered) {
+        zOrder.emplace(entry.second, ++rank);
+    }
+}
+
+std::vector<int> IconLayoutEngine::computeVisualOrder(
+    const std::vector<std::string>& rowNames,
+    const std::unordered_map<std::string, std::uint64_t>& zOrder,
+    const std::unordered_set<std::string>& selectedNames) {
+
+    const int count = static_cast<int>(rowNames.size());
+    std::vector<int> order;
+    order.reserve(static_cast<size_t>(count));
+    for(int r = 0; r < count; ++r) {
+        order.push_back(r);
+    }
+
+    auto zOf = [&zOrder](const std::string& name) -> std::uint64_t {
+        const auto it = zOrder.find(name);
+        return (it != zOrder.cend()) ? it->second : 0;
+    };
+
+    std::stable_sort(order.begin(), order.end(), [&](int a, int b) {
+        const std::string& na = rowNames[static_cast<size_t>(a)];
+        const std::string& nb = rowNames[static_cast<size_t>(b)];
+        const bool selA = selectedNames.contains(na);
+        const bool selB = selectedNames.contains(nb);
+        if(selA != selB) {
+            return !selA; // Unselected drawn beneath selected so selected always floats on top.
+        }
+        const std::uint64_t za = zOf(na);
+        const std::uint64_t zb = zOf(nb);
+        if(za != zb) {
+            return za < zb;
+        }
+        return a < b;
+    });
+
+    return order;
 }
 
 } // namespace NoctaliaDesktop
