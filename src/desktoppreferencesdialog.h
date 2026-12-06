@@ -15,7 +15,11 @@
 #include "ui_desktop-preferences.h"
 
 #include <QDialog>
+#include <QList>
 #include <QString>
+
+class QEvent;
+class QShowEvent;
 
 namespace NoctaliaDesktop {
 
@@ -29,6 +33,10 @@ public:
     void selectPage(const QString& name);
     void setEditDesktopFolder(bool enabled);
 
+protected:
+    bool eventFilter(QObject* watched, QEvent* event) override;
+    void showEvent(QShowEvent* event) override;
+
 protected Q_SLOTS:
     void onApplyClicked();
     void onBrowseDesktopFolderClicked();
@@ -38,6 +46,9 @@ protected Q_SLOTS:
     void updateThemeControlStates();
 
 private:
+    void wrapTabPagesInScrollAreas();
+    void installWheelGuards(QWidget* root);
+    void applyInitialWindowSize();
     void setupDesktopFolderUi();
     void refreshThemeStatusLabel();
     void applySettings();
@@ -45,8 +56,10 @@ private:
     Ui::DesktopPreferencesDialog ui_;
     Ui::DesktopFolder uiDesktopFolder_;
     bool editDesktopFolderEnabled_;
+    bool initialSizeApplied_;
     QWidget* desktopFolderWidget_;
     QString desktopFolder_;
+    QList<QWidget*> tabContentWidgets_;
 };
 
 } // namespace NoctaliaDesktop

@@ -17,11 +17,23 @@
 #include "surface.h"
 #include "xdgdir.h"
 
+#include <QAbstractSpinBox>
+#include <QComboBox>
 #include <QDir>
+#include <QEvent>
 #include <QFileDialog>
+#include <QGuiApplication>
 #include <QIcon>
+#include <QLayout>
+#include <QPalette>
 #include <QPushButton>
+#include <QScreen>
+#include <QScrollArea>
+#include <QShowEvent>
+#include <QStyle>
+#include <QTabBar>
 
+#include <algorithm>
 #include <array>
 
 namespace NoctaliaDesktop {
@@ -35,13 +47,19 @@ DesktopPreferencesDialog::DesktopPreferencesDialog(QWidget* parent, Qt::WindowFl
       ui_(),
       uiDesktopFolder_(),
       editDesktopFolderEnabled_(false),
+      initialSizeApplied_(false),
       desktopFolderWidget_(nullptr),
-      desktopFolder_() {
+      desktopFolder_(),
+      tabContentWidgets_() {
 
     setAttribute(Qt::WA_DeleteOnClose);
+    setSizeGripEnabled(true);
 
     const Settings& settings = static_cast<Application*>(qApp)->settings();
     ui_.setupUi(this);
+    if(ui_.rootLayout) {
+        ui_.rootLayout->setSizeConstraint(QLayout::SetDefaultConstraint);
+    }
 
     // General tab
     int selectedSizeIdx = 3; // 64x64 fallback
@@ -151,16 +169,154 @@ DesktopPreferencesDialog::DesktopPreferencesDialog(QWidget* parent, Qt::WindowFl
     ui_.noItemTooltip->setChecked(settings.desktopNoTooltip());
     ui_.showNoctaliaMenuActions->setChecked(settings.showNoctaliaMenuActions());
 
+    // Allow long combo box descriptions to shrink cleanly when narrowing the dialog.
+    for(QComboBox* box : {ui_.layoutAnchor, ui_.arrangeMode, ui_.surfaceLayer, ui_.keyboardFocus}) {
+        box->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+        box->setMinimumContentsLength(16);
+    }
+
+    // Wrap each tab page in a frameless QScrollArea so the dialog stays freely resizable
+    // and vertically/horizontally scrollable on compact or scaled displays.
+    wrapTabPagesInScrollAreas();
+    setMinimumSize(400, 300);
+
     connect(
         ui_.buttonBox->button(QDialogButtonBox::Apply),
         &QPushButton::clicked,
         this,
         &DesktopPreferencesDialog::onApplyClicked);
 
-    resize(sizeHint());
+    applyInitialWindowSize();
 }
 
 DesktopPreferencesDialog::~DesktopPreferencesDialog() = default;
+
+void DesktopPreferencesDialog::wrapTabPagesInScrollAreas() {
+    tabContentWidgets_.clear();
+    const int initialIndex = ui_.tabWidget->currentIndex();
+    const int tabCount = ui_.tabWidget->count();
+    ui_.tabWidget->setMinimumSize(0, 0);
+
+    for(int i = 0; i < tabCount; ++i) {
+        QWidget* content = ui_.tabWidget->widget(i);
+        if(!content) {
+            continue;
+        }
+        const QString title = ui_.tabWidget->tabText(i);
+        const QIcon icon = ui_.tabWidget->tabIcon(i);
+        const QString tip = ui_.tabWidget->tabToolTip(i);
+        const QString origName = content->objectName();
+
+        ui_.tabWidget->removeTab(i);
+
+        content->setObjectName(origName + QStringLiteral("Content"));
+        content->setAutoFillBackground(false);
+        QPalette contentPal = content->palette();
+        contentPal.setColor(QPalette::Window, Qt::transparent);
+        content->setPalette(contentPal);
+        content->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Preferred);
+
+        auto* scrollArea = new QScrollArea(ui_.tabWidget);
+        scrollArea->setObjectName(origName);
+        scrollArea->setFrameShape(QFrame::NoFrame);
+        scrollArea->setWidgetResizable(true);
+        scrollArea->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+        scrollArea->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+        scrollArea->setSizeAdjustPolicy(QAbstractScrollArea::AdjustIgnored);
+        scrollArea->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+        scrollArea->setMinimumSize(0, 0);
+        scrollArea->setAutoFillBackground(false);
+        if(QWidget* vp = scrollArea->viewport()) {
+            vp->setAutoFillBackground(false);
+            QPalette vpPal = vp->palette();
+            vpPal.setColor(QPalette::Window, Qt::transparent);
+            vp->setPalette(vpPal);
+        }
+
+        scrollArea->setWidget(content);
+        content->show();
+        installWheelGuards(content);
+        tabContentWidgets_.append(content);
+
+        ui_.tabWidget->insertTab(i, scrollArea, icon, title);
+        if(!tip.isEmpty()) {
+            ui_.tabWidget->setTabToolTip(i, tip);
+        }
+    }
+
+    if(initialIndex >= 0 && initialIndex < ui_.tabWidget->count()) {
+        ui_.tabWidget->setCurrentIndex(initialIndex);
+    }
+}
+
+void DesktopPreferencesDialog::installWheelGuards(QWidget* root) {
+    if(!root) {
+        return;
+    }
+    const auto combos = root->findChildren<QComboBox*>();
+    for(QComboBox* combo : combos) {
+        combo->setFocusPolicy(Qt::StrongFocus);
+        combo->installEventFilter(this);
+    }
+    const auto spins = root->findChildren<QAbstractSpinBox*>();
+    for(QAbstractSpinBox* spin : spins) {
+        spin->setFocusPolicy(Qt::StrongFocus);
+        spin->installEventFilter(this);
+    }
+}
+
+bool DesktopPreferencesDialog::eventFilter(QObject* watched, QEvent* event) {
+    if(event && event->type() == QEvent::Wheel) {
+        if(auto* w = qobject_cast<QWidget*>(watched)) {
+            if((qobject_cast<QComboBox*>(w) || qobject_cast<QAbstractSpinBox*>(w)) && !w->hasFocus()) {
+                // Forward wheel events to the enclosing QScrollArea instead of mutating unfocused controls.
+                event->ignore();
+                return true;
+            }
+        }
+    }
+    return QDialog::eventFilter(watched, event);
+}
+
+void DesktopPreferencesDialog::applyInitialWindowSize() {
+    int maxContentW = 520;
+    int maxContentH = 440;
+    for(QWidget* content : std::as_const(tabContentWidgets_)) {
+        if(!content) {
+            continue;
+        }
+        const QSize hint = content->sizeHint();
+        maxContentW = std::max(maxContentW, hint.width());
+        maxContentH = std::max(maxContentH, hint.height());
+    }
+
+    const int scrollExtent = style() ? style()->pixelMetric(QStyle::PM_ScrollBarExtent, nullptr, this) : 16;
+    const QMargins rootMargins = ui_.rootLayout ? ui_.rootLayout->contentsMargins() : QMargins(12, 12, 12, 12);
+    const int tabBarH = (ui_.tabWidget && ui_.tabWidget->tabBar())
+                            ? ui_.tabWidget->tabBar()->sizeHint().height()
+                            : 32;
+    const int buttonsH = ui_.buttonBox ? ui_.buttonBox->sizeHint().height() : 36;
+
+    const int desiredW = maxContentW + scrollExtent + rootMargins.left() + rootMargins.right() + 24;
+    const int desiredH = maxContentH + tabBarH + buttonsH + rootMargins.top() + rootMargins.bottom() + 40;
+
+    QScreen* scr = screen() ? screen() : QGuiApplication::primaryScreen();
+    const QRect avail = scr ? scr->availableGeometry() : QRect(0, 0, 1280, 720);
+    const int maxAllowedW = std::max(minimumWidth(), std::min(760, (avail.width() * 82) / 100));
+    const int maxAllowedH = std::max(minimumHeight(), std::min(600, (avail.height() * 75) / 100));
+
+    resize(
+        std::clamp(desiredW, minimumWidth(), maxAllowedW),
+        std::clamp(desiredH, minimumHeight(), maxAllowedH));
+}
+
+void DesktopPreferencesDialog::showEvent(QShowEvent* event) {
+    if(!initialSizeApplied_) {
+        applyInitialWindowSize();
+        initialSizeApplied_ = true;
+    }
+    QDialog::showEvent(event);
+}
 
 void DesktopPreferencesDialog::setupDesktopFolderUi() {
     if(desktopFolderWidget_) {
@@ -180,6 +336,11 @@ void DesktopPreferencesDialog::setupDesktopFolderUi() {
         &QPushButton::clicked,
         this,
         &DesktopPreferencesDialog::onBrowseDesktopFolderClicked);
+
+    installWheelGuards(desktopFolderWidget_);
+    if(!initialSizeApplied_) {
+        applyInitialWindowSize();
+    }
 }
 
 void DesktopPreferencesDialog::lockMargins(bool lock) {
