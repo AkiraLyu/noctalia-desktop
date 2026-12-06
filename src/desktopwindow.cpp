@@ -1664,40 +1664,45 @@ void DesktopWindow::addColorTagsSubmenu(
         QIcon::fromTheme(QStringLiteral("document-edit")),
         tr("Edit Custom Tags..."));
     connect(editCustomAct, &QAction::triggered, this, [this, app, targets] {
-        QStringList seed = targets.constFirst().currentTags;
-        if(targets.size() > 1) {
-            QStringList common;
-            for(const QString& tag : std::as_const(seed)) {
-                bool inAll = true;
-                for(int i = 1; i < targets.size(); ++i) {
-                    if(!FileTagUtils::containsTag(targets.at(i).currentTags, tag)) {
-                        inAll = false;
-                        break;
-                    }
-                }
-                if(inAll) {
-                    common.append(tag);
-                }
-            }
-            seed = common;
+        const bool editShared = targets.size() > 1;
+        QStringList originalTags = targets.constFirst().currentTags;
+        for(auto target = targets.cbegin() + 1; target != targets.cend(); ++target) {
+            const QStringList& fileTags = target->currentTags;
+            originalTags.removeIf([&fileTags](const QString& tag) {
+                return !FileTagUtils::containsTag(fileTags, tag);
+            });
         }
         bool ok = false;
         const QString entered = QInputDialog::getText(
             this,
-            tr("Edit Tags"),
+            editShared ? tr("Edit Shared Tags") : tr("Edit Tags"),
             tr("Comma-separated tags (stored in user.xdg.tags):"),
             QLineEdit::Normal,
-            FileTagUtils::joinTags(seed),
+            FileTagUtils::joinTags(originalTags),
             &ok);
         if(!ok) {
             return;
         }
-        const QStringList parsed = FileTagUtils::parseTags(entered);
+        const QStringList editedTags = FileTagUtils::parseTags(entered);
+        if(editedTags == originalTags) {
+            return;
+        }
+
         QStringList changedNames;
         QString firstError;
         for(const TagTarget& t : targets) {
             QString err;
-            if(FileTagUtils::writeNativeTags(t.localPath, parsed, &err)) {
+            QStringList updatedTags = editedTags;
+            if(editShared) {
+                const QStringList latestTags = FileTagUtils::readNativeTags(t.localPath, &err);
+                if(err.isEmpty()) {
+                    updatedTags = FileTagUtils::applySharedTagEdit(latestTags, originalTags, editedTags);
+                    if(updatedTags == latestTags) {
+                        continue;
+                    }
+                }
+            }
+            if(err.isEmpty() && FileTagUtils::writeNativeTags(t.localPath, updatedTags, &err)) {
                 changedNames.append(t.fileName);
             }
             else if(firstError.isEmpty()) {
@@ -1711,7 +1716,7 @@ void DesktopWindow::addColorTagsSubmenu(
             QMessageBox::warning(
                 this,
                 tr("Unable to Update Tags"),
-                tr("Failed to write extended file attributes (user.xdg.tags):\n%1").arg(firstError));
+                tr("Failed to update extended file attributes (user.xdg.tags):\n%1").arg(firstError));
         }
     });
 

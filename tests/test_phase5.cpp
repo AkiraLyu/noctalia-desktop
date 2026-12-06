@@ -185,6 +185,21 @@ void testColorTagHelpers() {
     CHECK(FileTagUtils::clearColorTags(mixed) == QStringList({QStringLiteral("Client"), QStringLiteral("Urgent")}));
 }
 
+void testSharedTagEdits() {
+    const auto tags = [](const char* text) {
+        return FileTagUtils::parseTags(QString::fromUtf8(text));
+    };
+    const auto shared = tags("Work");
+    const auto added = tags("Work,Urgent");
+    CHECK(FileTagUtils::applySharedTagEdit(tags("Red,Work"), shared, added) == tags("Red,Work,Urgent"));
+    CHECK(FileTagUtils::applySharedTagEdit(tags("Blue,Work"), shared, added) == tags("Blue,Work,Urgent"));
+    CHECK(FileTagUtils::applySharedTagEdit(tags("Blue,work,Local"), shared, {}) == tags("Blue,Local"));
+    CHECK(FileTagUtils::applySharedTagEdit(tags("Red,Local"), shared, added) == tags("Red,Local,Urgent"));
+
+    const auto current = tags("Blue,work,URGENT,灰色");
+    CHECK(FileTagUtils::applySharedTagEdit(current, tags("Work,Gray"), tags("grey,Work,Urgent")) == current);
+}
+
 void testNativeXattrRoundTrip() {
     QTemporaryDir tempDir;
     CHECK(tempDir.isValid());
@@ -221,8 +236,12 @@ void testNativeXattrRoundTrip() {
 
     // Writing empty list removes the xattr cleanly, and repeating succeeds (ENODATA ignored).
     CHECK(FileTagUtils::writeNativeTags(filePath, {}, &err));
-    CHECK(FileTagUtils::readNativeTags(filePath).isEmpty());
+    CHECK(FileTagUtils::readNativeTags(filePath, &err).isEmpty());
+    CHECK(err.isEmpty());
     CHECK(FileTagUtils::writeNativeTags(filePath, {}, &err));
+
+    CHECK(FileTagUtils::readNativeTags(tempDir.filePath(QStringLiteral("missing.txt")), &err).isEmpty());
+    CHECK(!err.isEmpty());
 }
 
 void testFileManagerLaunchHelper() {
@@ -450,6 +469,7 @@ int main() {
     testMultiScreenVisibility();
     testUniqueFolderName();
     testColorTagHelpers();
+    testSharedTagEdits();
     testNativeXattrRoundTrip();
     testFileManagerLaunchHelper();
     testTemplateLabelUtils();

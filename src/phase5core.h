@@ -70,7 +70,12 @@ public:
     static QStringList setTagPresent(const QStringList& existing, const QString& tagName, bool present);
     static QStringList clearColorTags(const QStringList& existing);
 
-    static QStringList readNativeTags(const QString& localFilePath);
+    static QStringList applySharedTagEdit(
+        const QStringList& currentTags,
+        const QStringList& originalSharedTags,
+        const QStringList& editedSharedTags);
+
+    static QStringList readNativeTags(const QString& localFilePath, QString* outError = nullptr);
     static bool writeNativeTags(
         const QString& localFilePath,
         const QStringList& tags,

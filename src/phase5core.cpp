@@ -286,31 +286,50 @@ QStringList FileTagUtils::clearColorTags(const QStringList& existing) {
     return out;
 }
 
-QStringList FileTagUtils::readNativeTags(const QString& localFilePath) {
+QStringList FileTagUtils::applySharedTagEdit(
+    const QStringList& currentTags,
+    const QStringList& originalSharedTags,
+    const QStringList& editedSharedTags) {
+    QStringList updated = currentTags;
+    // Only remove tags that the editor showed as shared when it opened.
+    updated.removeIf([&](const QString& tag) {
+        return containsTag(originalSharedTags, tag) && !containsTag(editedSharedTags, tag);
+    });
+    for(const QString& tag : editedSharedTags) {
+        if(!containsTag(originalSharedTags, tag) && !containsTag(updated, tag)) {
+            updated.append(tag);
+        }
+    }
+    return updated;
+}
+
+QStringList FileTagUtils::readNativeTags(const QString& localFilePath, QString* outError) {
+    if(outError) {
+        outError->clear();
+    }
 #ifdef __linux__
     if(localFilePath.isEmpty()) {
+        if(outError) {
+            *outError = QCoreApplication::translate("NoctaliaDesktop::FileTagUtils", "Empty file path");
+        }
         return {};
     }
     const QByteArray pathBytes = localFilePath.toUtf8();
-    const ssize_t size = ::getxattr(pathBytes.constData(), "user.xdg.tags", nullptr, 0);
-    if(size <= 0 || size > 16384) {
-        return {};
+    char buffer[16384];
+    const ssize_t size = ::getxattr(pathBytes.constData(), "user.xdg.tags", buffer, sizeof(buffer));
+    if(size >= 0) {
+        return parseTags(QString::fromUtf8(buffer, size));
     }
-    QByteArray buf(static_cast<qsizetype>(size), '\0');
-    const ssize_t actual = ::getxattr(
-        pathBytes.constData(),
-        "user.xdg.tags",
-        buf.data(),
-        static_cast<size_t>(size));
-    if(actual <= 0) {
-        return {};
+    if(errno != ENODATA && outError) {
+        *outError = QString::fromLocal8Bit(std::strerror(errno));
     }
-    buf.truncate(static_cast<qsizetype>(actual));
-    return parseTags(QString::fromUtf8(buf));
 #else
     Q_UNUSED(localFilePath);
-    return {};
+    if(outError) {
+        *outError = QCoreApplication::translate("NoctaliaDesktop::FileTagUtils", "Extended attributes are unsupported on this platform");
+    }
 #endif
+    return {};
 }
 
 bool FileTagUtils::writeNativeTags(

@@ -1216,6 +1216,12 @@ Examples: AudioVideo, Audio, Video, Development, Education, Game, Graphics, Netw
 %1</translation>
     </message>
     <message>
+        <source>Failed to update extended file attributes (user.xdg.tags):
+%1</source>
+        <translation>更新文件扩展属性（user.xdg.tags）失败：
+%1</translation>
+    </message>
+    <message>
         <location line="-85"/>
         <source>Edit Custom Tags...</source>
         <translation>编辑自定义标签...</translation>
@@ -1224,6 +1230,10 @@ Examples: AudioVideo, Audio, Video, Development, Education, Game, Graphics, Netw
         <location line="+22"/>
         <source>Edit Tags</source>
         <translation>编辑标签</translation>
+    </message>
+    <message>
+        <source>Edit Shared Tags</source>
+        <translation>编辑共有标签</translation>
     </message>
     <message>
         <location line="+1"/>
