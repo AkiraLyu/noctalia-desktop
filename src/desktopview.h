@@ -13,6 +13,8 @@
 
 #include <libfm-qt6/folderview.h>
 
+class QMenu;
+
 namespace Fm {
 class FileMenu;
 class FolderMenu;
@@ -38,6 +40,7 @@ protected:
     void prepareFileMenu(Fm::FileMenu* menu) override;
     void prepareFolderMenu(Fm::FolderMenu* menu) override;
 
+    void addOpenFolderActions(QMenu* menu);
     void launchFiles(Fm::FileInfoList files);
 };
 

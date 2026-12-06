@@ -1906,14 +1906,59 @@ void DesktopWindow::onSpringLoadTimeout() {
 
 void DesktopWindow::prepareFolderMenu(Fm::FolderMenu* menu) {
     DesktopView::prepareFolderMenu(menu);
-    menu->removeAction(menu->propertiesAction());
-    addDesktopActions(menu);
 
-    if(QAction* showHiddenAct = menu->showHiddenAction()) {
+    // Collapse libfm-qt's single-item separator islands into a compact primary edit/create group.
+    menu->removeAction(menu->separator1());
+    menu->removeAction(menu->separator2());
+    menu->removeAction(menu->separator3());
+    menu->removeAction(menu->separator4());
+    menu->removeAction(menu->propertiesAction());
+
+    // Place "Create Launcher..." inside the "New" submenu where creation actions belong.
+    if(QAction* createAct = menu->createAction()) {
+        if(createAct->icon().isNull()) {
+            createAct->setIcon(QIcon::fromTheme(QStringLiteral("document-new")));
+        }
+        if(QMenu* createSub = createAct->menu()) {
+            createSub->addSeparator();
+            QAction* launcherAct = createSub->addAction(
+                QIcon::fromTheme(QStringLiteral("application-x-executable")),
+                tr("Create Launcher..."));
+            connect(launcherAct, &QAction::triggered, this, &DesktopWindow::onCreatingShortcut);
+        }
+    }
+
+    // Move Sort and Show Hidden into our View submenu so the top-level menu stays short and aligned.
+    QAction* sortAct = menu->sortAction();
+    if(sortAct) {
+        menu->removeAction(sortAct);
+    }
+    QAction* showHiddenAct = menu->showHiddenAction();
+    if(showHiddenAct) {
+        menu->removeAction(showHiddenAct);
         connect(showHiddenAct, &QAction::triggered, this, [](bool checked) {
             static_cast<Application*>(qApp)->settings().setDesktopShowHidden(checked);
         });
     }
+
+    // Strip any leading/trailing or duplicate separators left behind by custom actions.
+    QAction* prevVisible = nullptr;
+    const QList<QAction*> currentActs = menu->actions();
+    for(QAction* act : currentActs) {
+        if(!act || !act->isVisible()) {
+            continue;
+        }
+        if(act->isSeparator() && (!prevVisible || prevVisible->isSeparator())) {
+            menu->removeAction(act);
+            continue;
+        }
+        prevVisible = act;
+    }
+    if(prevVisible && prevVisible->isSeparator()) {
+        menu->removeAction(prevVisible);
+    }
+
+    addDesktopActions(menu, sortAct, showHiddenAct);
 }
 
 void DesktopWindow::addStackGroupBySubmenu(QMenu* parentMenu) {
@@ -2009,32 +2054,89 @@ void DesktopWindow::showStackContextMenu(
     menu.exec(QCursor::pos());
 }
 
-void DesktopWindow::addDesktopActions(QMenu* menu) {
-    Settings& settings = static_cast<Application*>(qApp)->settings();
+void DesktopWindow::addDesktopActions(
+    QMenu* menu,
+    QAction* sortAction,
+    QAction* showHiddenAction) {
+    auto* app = static_cast<Application*>(qApp);
+    Settings& settings = app->settings();
 
     if(!desktopHideItems_) {
-        QAction* stacksAct = menu->addAction(
-            QIcon::fromTheme(QStringLiteral("view-group")),
-            tr("Use Stacks"));
+        if(!menu->actions().isEmpty()) {
+            menu->addSeparator();
+        }
+
+        if(!settings.useStacks() && settings.arrangeMode() != ArrangeMode::KeepSorted) {
+            QMenu* cleanUpMenu = menu->addMenu(
+                QIcon::fromTheme(QStringLiteral("view-grid")),
+                tr("Clean Up"));
+            QAction* cleanUpNowAct = cleanUpMenu->addAction(
+                QIcon::fromTheme(QStringLiteral("view-grid")),
+                tr("Clean Up Now"));
+            cleanUpNowAct->setShortcut(app->shortcuts().value(QStringLiteral("actionCleanUp")));
+            connect(cleanUpNowAct, &QAction::triggered, this, &DesktopWindow::cleanUpIcons);
+
+            cleanUpMenu->addSeparator();
+            auto addCleanUpBy = [&](const QString& label, CleanUpCriterion criterion) {
+                QAction* act = cleanUpMenu->addAction(label);
+                connect(act, &QAction::triggered, this, [this, criterion] {
+                    cleanUpIconsBy(criterion);
+                });
+            };
+            addCleanUpBy(tr("By Name"), CleanUpCriterion::Name);
+            addCleanUpBy(tr("By Kind"), CleanUpCriterion::Kind);
+            addCleanUpBy(tr("By Date Modified"), CleanUpCriterion::DateModified);
+            addCleanUpBy(tr("By Date Created"), CleanUpCriterion::DateCreated);
+            addCleanUpBy(tr("By Size"), CleanUpCriterion::Size);
+        }
+
+        QMenu* stacksMenu = menu->addMenu(
+            QIcon::fromTheme(QStringLiteral("object-group"), QIcon::fromTheme(QStringLiteral("view-group"))),
+            tr("Stacks"));
+        QAction* stacksAct = stacksMenu->addAction(tr("Use Stacks"));
         stacksAct->setCheckable(true);
         stacksAct->setChecked(settings.useStacks());
         connect(stacksAct, &QAction::triggered, this, [](bool checked) {
             static_cast<Application*>(qApp)->setStacksEnabled(checked);
         });
 
-        addStackGroupBySubmenu(menu);
+        stacksMenu->addSeparator();
+        auto* groupActions = new QActionGroup(stacksMenu);
+        groupActions->setExclusive(true);
+        auto addStackGroup = [&](const QString& label, StackGroupBy mode) {
+            QAction* act = stacksMenu->addAction(label);
+            act->setCheckable(true);
+            act->setChecked(settings.stackGroupBy() == mode);
+            groupActions->addAction(act);
+            connect(act, &QAction::triggered, this, [mode] {
+                auto* a = static_cast<Application*>(qApp);
+                a->settings().setStackGroupBy(mode);
+                a->settings().setUseStacks(true);
+                a->settings().save();
+                a->updateDesktopsFromSettings(false);
+            });
+        };
+        addStackGroup(tr("Group by Kind"), StackGroupBy::Kind);
+        addStackGroup(tr("Group by Date Modified"), StackGroupBy::DateModified);
+        addStackGroup(tr("Group by Date Created"), StackGroupBy::DateCreated);
+        addStackGroup(tr("Group by Tags"), StackGroupBy::Tags);
 
         if(settings.useStacks() && proxyModel_ && proxyModel_->hasAnyStacks()) {
-            if(proxyModel_->hasCollapsedStacks()) {
-                QAction* expandAllAct = menu->addAction(tr("Expand All Stacks"));
+            const bool canExpand = proxyModel_->hasCollapsedStacks();
+            const bool canCollapse = proxyModel_->hasExpandedStacks();
+            if(canExpand || canCollapse) {
+                stacksMenu->addSeparator();
+            }
+            if(canExpand) {
+                QAction* expandAllAct = stacksMenu->addAction(tr("Expand All Stacks"));
                 connect(expandAllAct, &QAction::triggered, this, [this] {
                     if(proxyModel_) {
                         proxyModel_->expandAllStacks();
                     }
                 });
             }
-            if(proxyModel_->hasExpandedStacks()) {
-                QAction* collapseAllAct = menu->addAction(tr("Collapse All Stacks"));
+            if(canCollapse) {
+                QAction* collapseAllAct = stacksMenu->addAction(tr("Collapse All Stacks"));
                 connect(collapseAllAct, &QAction::triggered, this, [this] {
                     if(proxyModel_) {
                         proxyModel_->collapseAllStacks();
@@ -2043,62 +2145,56 @@ void DesktopWindow::addDesktopActions(QMenu* menu) {
             }
         }
 
-        menu->addSeparator();
-
-        if(!settings.useStacks() && settings.arrangeMode() != ArrangeMode::KeepSorted) {
-            QAction* cleanUpAct = menu->addAction(QIcon::fromTheme(QStringLiteral("view-grid")), tr("Clean Up"));
-            connect(cleanUpAct, &QAction::triggered, this, &DesktopWindow::cleanUpIcons);
-
-            QMenu* cleanUpByMenu = menu->addMenu(tr("Clean Up By"));
-            auto addCleanUpBy = [&](const QString& label, CleanUpCriterion criterion) {
-                QAction* act = cleanUpByMenu->addAction(label);
-                connect(act, &QAction::triggered, this, [this, criterion] {
-                    cleanUpIconsBy(criterion);
-                });
-            };
-            addCleanUpBy(tr("Name"), CleanUpCriterion::Name);
-            addCleanUpBy(tr("Kind"), CleanUpCriterion::Kind);
-            addCleanUpBy(tr("Date Modified"), CleanUpCriterion::DateModified);
-            addCleanUpBy(tr("Date Created"), CleanUpCriterion::DateCreated);
-            addCleanUpBy(tr("Size"), CleanUpCriterion::Size);
+        QMenu* viewMenu = menu->addMenu(
+            QIcon::fromTheme(QStringLiteral("view-choose"), QIcon::fromTheme(QStringLiteral("view-sort"))),
+            tr("View"));
+        if(sortAction) {
+            viewMenu->addAction(sortAction);
+            viewMenu->addSeparator();
         }
-
-        QMenu* arrangeMenu = menu->addMenu(tr("Arrange Mode"));
-        arrangeMenu->setEnabled(!settings.useStacks());
-        auto* arrangeGroup = new QActionGroup(arrangeMenu);
+        auto* arrangeGroup = new QActionGroup(viewMenu);
         arrangeGroup->setExclusive(true);
-
         auto addMode = [&](const QString& label, ArrangeMode mode) {
-            QAction* act = arrangeMenu->addAction(label);
+            QAction* act = viewMenu->addAction(label);
             act->setCheckable(true);
             act->setChecked(settings.arrangeMode() == mode);
+            act->setEnabled(!settings.useStacks());
             arrangeGroup->addAction(act);
             connect(act, &QAction::triggered, this, [mode] {
-                auto* app = static_cast<Application*>(qApp);
-                app->settings().setArrangeMode(mode);
-                app->settings().save();
-                app->updateDesktopsFromSettings(false);
+                auto* a = static_cast<Application*>(qApp);
+                a->settings().setArrangeMode(mode);
+                a->settings().save();
+                a->updateDesktopsFromSettings(false);
             });
         };
-
         addMode(tr("Snap to Grid"), ArrangeMode::SnapToGrid);
         addMode(tr("Keep Sorted"), ArrangeMode::KeepSorted);
         addMode(tr("Free Placement"), ArrangeMode::Free);
+
+        viewMenu->addSeparator();
+        if(showHiddenAction) {
+            viewMenu->addAction(showHiddenAction);
+        }
+        QAction* hideAct = viewMenu->addAction(tr("Hide Desktop Items"));
+        hideAct->setCheckable(true);
+        hideAct->setChecked(false);
+        connect(hideAct, &QAction::triggered, this, &DesktopWindow::toggleItemsHidden);
+
+        if(folderInfo() && folderInfo()->isNative()) {
+            menu->addSeparator();
+            addOpenFolderActions(menu);
+        }
+    }
+    else {
+        // Keep a one-click toggle at the top level while desktop icons are hidden.
+        QAction* hideAct = menu->addAction(tr("Hide Desktop Items"));
+        hideAct->setCheckable(true);
+        hideAct->setChecked(true);
+        connect(hideAct, &QAction::triggered, this, &DesktopWindow::toggleItemsHidden);
     }
 
-    QAction* hideAct = menu->addAction(tr("Hide Desktop Items"));
-    hideAct->setCheckable(true);
-    hideAct->setChecked(desktopHideItems_);
-    connect(hideAct, &QAction::triggered, this, &DesktopWindow::toggleItemsHidden);
-
-    if(!desktopHideItems_) {
-        menu->addSeparator();
-        QAction* launcherAct = menu->addAction(QIcon::fromTheme(QStringLiteral("application-x-executable")), tr("Create Launcher..."));
-        connect(launcherAct, &QAction::triggered, this, &DesktopWindow::onCreatingShortcut);
-    }
-
+    menu->addSeparator();
     if(settings.showNoctaliaMenuActions() && NoctaliaBridge::isAvailable()) {
-        menu->addSeparator();
         QAction* wallpaperAct = menu->addAction(
             QIcon::fromTheme(QStringLiteral("preferences-desktop-wallpaper")),
             tr("Change Wallpaper..."));
@@ -2114,7 +2210,6 @@ void DesktopWindow::addDesktopActions(QMenu* menu) {
         });
     }
 
-    menu->addSeparator();
     QAction* prefAct = menu->addAction(
         QIcon::fromTheme(QStringLiteral("preferences-desktop")),
         tr("Desktop Preferences..."));

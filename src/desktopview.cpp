@@ -116,7 +116,10 @@ void DesktopView::prepareFileMenu(Fm::FileMenu* menu) {
     }
 }
 
-void DesktopView::prepareFolderMenu(Fm::FolderMenu* menu) {
+void DesktopView::addOpenFolderActions(QMenu* menu) {
+    if(!menu) {
+        return;
+    }
     auto info = folderInfo();
     if(info && info->isNative()) {
         auto* openFmAction = new QAction(
@@ -126,7 +129,7 @@ void DesktopView::prepareFolderMenu(Fm::FolderMenu* menu) {
         connect(openFmAction, &QAction::triggered, this, [] {
             static_cast<Application*>(qApp)->openDesktopInFileManager();
         });
-        menu->insertAction(menu->createAction(), openFmAction);
+        menu->addAction(openFmAction);
 
         auto* termAction = new QAction(
             QIcon::fromTheme(QStringLiteral("utilities-terminal")),
@@ -135,9 +138,12 @@ void DesktopView::prepareFolderMenu(Fm::FolderMenu* menu) {
         connect(termAction, &QAction::triggered, this, [info] {
             static_cast<Application*>(qApp)->openFolderInTerminal(info->path());
         });
-        menu->insertAction(menu->createAction(), termAction);
-        menu->insertSeparator(menu->createAction());
+        menu->addAction(termAction);
     }
+}
+
+void DesktopView::prepareFolderMenu(Fm::FolderMenu* menu) {
+    Fm::FolderView::prepareFolderMenu(menu);
 }
 
 void DesktopView::applyViewSettings(const Settings& settings) {

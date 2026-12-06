@@ -93,7 +93,7 @@
        <item>
         <widget class="QGroupBox" name="labelGroup">
          <property name="title">
-          <string>Label &amp; Theme</string>
+          <string>Label &amp;&amp; Theme</string>
          </property>
          <layout class="QFormLayout" name="labelForm">
           <item row="0" column="0">
@@ -457,7 +457,7 @@
        <item>
         <widget class="QGroupBox" name="gridPolicyGroup">
          <property name="title">
-          <string>Grid &amp; Arrangement</string>
+          <string>Grid &amp;&amp; Arrangement</string>
          </property>
          <layout class="QFormLayout" name="gridPolicyForm">
           <item row="0" column="0">
@@ -531,7 +531,7 @@
        <item>
         <widget class="QGroupBox" name="spacingGroup">
          <property name="title">
-          <string>Spacing &amp; Margins</string>
+          <string>Spacing &amp;&amp; Margins</string>
          </property>
          <layout class="QGridLayout" name="spacingGrid">
           <item row="0" column="0">

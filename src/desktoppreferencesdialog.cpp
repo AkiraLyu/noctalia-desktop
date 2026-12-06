@@ -28,7 +28,6 @@
 #include <QGuiApplication>
 #include <QIcon>
 #include <QLayout>
-#include <QPalette>
 #include <QPushButton>
 #include <QScreen>
 #include <QScrollArea>
@@ -221,10 +220,12 @@ DesktopPreferencesDialog::DesktopPreferencesDialog(QWidget* parent, Qt::WindowFl
     ui_.noItemTooltip->setChecked(settings.desktopNoTooltip());
     ui_.showNoctaliaMenuActions->setChecked(settings.showNoctaliaMenuActions());
 
-    // Allow long combo box descriptions to shrink cleanly when narrowing the dialog.
+    // Allow long combo box descriptions to expand when space is available while still
+    // shrinking cleanly when narrowing the dialog.
     for(QComboBox* box : {ui_.labelBackdrop, ui_.layoutAnchor, ui_.arrangeMode, ui_.stackGroupBy, ui_.multiScreenMode, ui_.surfaceLayer, ui_.keyboardFocus}) {
         box->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
         box->setMinimumContentsLength(16);
+        box->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     }
 
     // Wrap each tab page in a frameless QScrollArea so the dialog stays freely resizable
@@ -262,10 +263,10 @@ void DesktopPreferencesDialog::wrapTabPagesInScrollAreas() {
         ui_.tabWidget->removeTab(i);
 
         content->setObjectName(origName + QStringLiteral("Content"));
+        // Keep the inherited QPalette::Window intact: setting Qt::transparent (#00000000)
+        // propagates down to child QGroupBoxes and makes Darkly/Lightly blend dark blurry frames.
+        // setAutoFillBackground(false) alone lets the QTabWidget pane show cleanly behind children.
         content->setAutoFillBackground(false);
-        QPalette contentPal = content->palette();
-        contentPal.setColor(QPalette::Window, Qt::transparent);
-        content->setPalette(contentPal);
         content->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Preferred);
 
         auto* scrollArea = new QScrollArea(ui_.tabWidget);
@@ -280,9 +281,6 @@ void DesktopPreferencesDialog::wrapTabPagesInScrollAreas() {
         scrollArea->setAutoFillBackground(false);
         if(QWidget* vp = scrollArea->viewport()) {
             vp->setAutoFillBackground(false);
-            QPalette vpPal = vp->palette();
-            vpPal.setColor(QPalette::Window, Qt::transparent);
-            vp->setPalette(vpPal);
         }
 
         scrollArea->setWidget(content);

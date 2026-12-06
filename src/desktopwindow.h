@@ -167,7 +167,10 @@ private:
     void removeBottomGap();
     QRect getWorkArea(QScreen* screen) const;
     LayoutConfig buildLayoutConfig(QScreen* screen) const;
-    void addDesktopActions(QMenu* menu);
+    void addDesktopActions(
+        QMenu* menu,
+        QAction* sortAction = nullptr,
+        QAction* showHiddenAction = nullptr);
     void addStackGroupBySubmenu(QMenu* parentMenu);
     void addMoveToDisplaySubmenu(QMenu* menu, const QStringList& fileNames, QAction* beforeAction = nullptr);
     void addColorTagsSubmenu(QMenu* menu, const Fm::FileInfoList& files, QAction* beforeAction = nullptr);
