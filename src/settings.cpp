@@ -125,6 +125,9 @@ Settings::Settings()
       followNoctaliaTheme_(true),
       themePalettePath_(),
       maxLabelLines_(2),
+      labelBackdropStyle_(LabelBackdropStyle::ScrimPill),
+      labelHaloRadius_(4),
+      labelHaloStrength_(100),
       showUntrustedBadge_(false),
       showSymlinkBadge_(true),
       desktopIconSize_(64),
@@ -256,6 +259,10 @@ bool Settings::loadFile(const QString& filePath) {
     followNoctaliaTheme_ = s.value(QStringLiteral("FollowNoctaliaTheme"), true).toBool();
     setThemePalettePath(s.value(QStringLiteral("ThemePalettePath")).toString());
     setMaxLabelLines(s.value(QStringLiteral("MaxLabelLines"), 2).toInt());
+    labelBackdropStyle_ = ThemePaletteParser::labelBackdropFromString(
+        s.value(QStringLiteral("LabelBackdrop"), QStringLiteral("scrim")).toString());
+    setLabelHaloRadius(s.value(QStringLiteral("LabelHaloRadius"), 4).toInt());
+    setLabelHaloStrength(s.value(QStringLiteral("LabelHaloStrength"), 100).toInt());
     showUntrustedBadge_ = s.value(QStringLiteral("ShowUntrustedBadge"), false).toBool();
     showSymlinkBadge_ = s.value(QStringLiteral("ShowSymlinkBadge"), true).toBool();
     if(s.contains(QStringLiteral("Font"))) {
@@ -382,6 +389,9 @@ bool Settings::saveFile(const QString& filePath) const {
     s.setValue(QStringLiteral("FollowNoctaliaTheme"), followNoctaliaTheme_);
     s.setValue(QStringLiteral("ThemePalettePath"), themePalettePath_);
     s.setValue(QStringLiteral("MaxLabelLines"), maxLabelLines_);
+    s.setValue(QStringLiteral("LabelBackdrop"), ThemePaletteParser::labelBackdropToString(labelBackdropStyle_));
+    s.setValue(QStringLiteral("LabelHaloRadius"), labelHaloRadius_);
+    s.setValue(QStringLiteral("LabelHaloStrength"), labelHaloStrength_);
     s.setValue(QStringLiteral("ShowUntrustedBadge"), showUntrustedBadge_);
     s.setValue(QStringLiteral("ShowSymlinkBadge"), showSymlinkBadge_);
     s.setValue(QStringLiteral("Font"), desktopFont_.toString());
@@ -469,6 +479,14 @@ void Settings::setDesktopIconSize(int size) {
 
 void Settings::setMaxLabelLines(int lines) {
     maxLabelLines_ = std::clamp(lines, 1, 4);
+}
+
+void Settings::setLabelHaloRadius(int radiusPx) {
+    labelHaloRadius_ = std::clamp(radiusPx, 1, 10);
+}
+
+void Settings::setLabelHaloStrength(int strengthPercent) {
+    labelHaloStrength_ = std::clamp(strengthPercent, 0, 200);
 }
 
 bool Settings::desktopHideItems(const QString& screenName) const {

@@ -122,6 +122,7 @@ void testContrastAndBuildTheme() {
     EXPECT(lightTheme.onAccentColor == QColor(Qt::white));
     EXPECT(lightTheme.rubberBandFill.alpha() == 56);
     EXPECT(lightTheme.iconSelectFill.red() == 0); // dark translucent plate in light mode
+    EXPECT(lightTheme.iconSelectBorder.red() == 0); // dark hairline visible on white wallpaper
 
     const DesktopTheme darkTheme = ThemePaletteParser::buildTheme(
         true, Qt::white, QColor(0, 0, 0, 195), QColor("#fff59b"), QColor(), QColor(), QColor(), QColor(), QStringLiteral("test"));
@@ -140,6 +141,19 @@ void testRenameSelectionLength() {
     EXPECT(ThemePaletteParser::renameSelectionLength(QStringLiteral("深度学习.pdf"), false) == 4);
 }
 
+void testLabelBackdropRoundTrip() {
+    using NoctaliaDesktop::LabelBackdropStyle;
+    EXPECT(ThemePaletteParser::labelBackdropToString(LabelBackdropStyle::ScrimPill) == QLatin1String("scrim"));
+    EXPECT(ThemePaletteParser::labelBackdropToString(LabelBackdropStyle::ThemePill) == QLatin1String("theme-pill"));
+    EXPECT(ThemePaletteParser::labelBackdropToString(LabelBackdropStyle::Halo) == QLatin1String("halo"));
+    EXPECT(ThemePaletteParser::labelBackdropFromString(QStringLiteral("scrim")) == LabelBackdropStyle::ScrimPill);
+    EXPECT(ThemePaletteParser::labelBackdropFromString(QStringLiteral("theme-pill")) == LabelBackdropStyle::ThemePill);
+    EXPECT(ThemePaletteParser::labelBackdropFromString(QStringLiteral("glass")) == LabelBackdropStyle::ThemePill);
+    EXPECT(ThemePaletteParser::labelBackdropFromString(QStringLiteral("halo")) == LabelBackdropStyle::Halo);
+    EXPECT(ThemePaletteParser::labelBackdropFromString(QStringLiteral("shadow")) == LabelBackdropStyle::Halo);
+    EXPECT(ThemePaletteParser::labelBackdropFromString(QStringLiteral("unknown")) == LabelBackdropStyle::ScrimPill);
+}
+
 } // namespace
 
 int main() {
@@ -150,6 +164,7 @@ int main() {
     testNoctaliaTomlModeParsing();
     testContrastAndBuildTheme();
     testRenameSelectionLength();
+    testLabelBackdropRoundTrip();
 
     if(g_failures > 0) {
         std::cerr << g_failures << " theme test assertion(s) failed.\n";

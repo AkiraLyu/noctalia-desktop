@@ -41,6 +41,15 @@ public:
     void setMaxTextLines(int lines);
     int maxTextLines() const { return maxTextLines_; }
 
+    void setLabelBackdropStyle(LabelBackdropStyle style);
+    LabelBackdropStyle labelBackdropStyle() const { return labelBackdropStyle_; }
+
+    void setHaloRadius(int radiusPx);
+    int haloRadius() const { return haloRadius_; }
+
+    void setHaloStrength(int strengthPercent);
+    int haloStrength() const { return haloStrength_; }
+
     void setShowUntrustedBadge(bool show);
     bool showUntrustedBadge() const { return showUntrustedBadge_; }
 
@@ -127,8 +136,16 @@ private:
         const QIcon& fallbackIcon,
         qreal dpr,
         QIcon::Mode iconMode) const;
+    static QFont effectiveLabelFont(const QFont& baseFont);
+    static QPainterPath buildMergedPillPath(const QVector<WrappedLine>& lines, qreal padX, qreal padY, qreal radius);
     void drawSelectedPill(QPainter* painter, const QVector<WrappedLine>& lines, const QColor& fillColor) const;
-    void drawShadowedText(QPainter* painter, const QVector<WrappedLine>& lines, const QFont& font) const;
+    void drawLabelWithBackdrop(QPainter* painter, const QVector<WrappedLine>& lines, const QFont& font) const;
+    void drawBlurredHaloText(
+        QPainter* painter,
+        const QVector<WrappedLine>& lines,
+        const QFont& font,
+        const QColor& textColor,
+        const QColor& haloColor) const;
 
     struct CachedTightBounds {
         quint64 mtime = 0;
@@ -145,6 +162,9 @@ private:
 
     DesktopTheme theme_;
     int maxTextLines_;
+    LabelBackdropStyle labelBackdropStyle_;
+    int haloRadius_;
+    int haloStrength_;
     bool showUntrustedBadge_;
     bool showSymlinkBadge_;
     bool dimHiddenFiles_;
@@ -154,6 +174,7 @@ private:
     mutable QHash<qint64, QRectF> tightBoundsByKey_;
     mutable QHash<QString, CachedOpaqueFlag> opaqueByFile_;
     mutable QHash<qint64, bool> opaqueByKey_;
+    mutable QHash<QString, QPixmap> haloPixmapCache_;
 };
 
 } // namespace NoctaliaDesktop

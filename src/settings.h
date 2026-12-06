@@ -13,6 +13,7 @@
 
 #include "layoutengine.h"
 #include "stackmodel.h"
+#include "thememanager.h"
 #include "volumesource.h"
 
 #include <QColor>
@@ -168,6 +169,15 @@ public:
 
     int maxLabelLines() const { return maxLabelLines_; }
     void setMaxLabelLines(int lines);
+
+    LabelBackdropStyle labelBackdropStyle() const { return labelBackdropStyle_; }
+    void setLabelBackdropStyle(LabelBackdropStyle style) { labelBackdropStyle_ = style; }
+
+    int labelHaloRadius() const { return labelHaloRadius_; }
+    void setLabelHaloRadius(int radiusPx);
+
+    int labelHaloStrength() const { return labelHaloStrength_; }
+    void setLabelHaloStrength(int strengthPercent);
 
     bool showUntrustedBadge() const { return showUntrustedBadge_; }
     void setShowUntrustedBadge(bool show) { showUntrustedBadge_ = show; }
@@ -344,6 +354,9 @@ private:
     bool followNoctaliaTheme_;
     QString themePalettePath_;
     int maxLabelLines_;
+    LabelBackdropStyle labelBackdropStyle_;
+    int labelHaloRadius_;
+    int labelHaloStrength_;
     bool showUntrustedBadge_;
     bool showSymlinkBadge_;
     int desktopIconSize_;

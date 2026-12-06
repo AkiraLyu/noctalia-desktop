@@ -665,6 +665,9 @@ void DesktopWindow::updateFromSettings(Settings& settings, bool allowShortcutRem
     setShadow(settings.desktopShadowColor());
     if(delegate_) {
         delegate_->setMaxTextLines(settings.maxLabelLines());
+        delegate_->setLabelBackdropStyle(settings.labelBackdropStyle());
+        delegate_->setHaloRadius(settings.labelHaloRadius());
+        delegate_->setHaloStrength(settings.labelHaloStrength());
         delegate_->setShowUntrustedBadge(settings.showUntrustedBadge());
         delegate_->setShowSymlinkBadge(settings.showSymlinkBadge());
         delegate_->setDimHiddenFiles(settings.shadowHidden());
@@ -3209,7 +3212,10 @@ void DesktopWindow::invalidateFreeVisualOrder() {
 
 void DesktopWindow::updateViewportForRect(const QRect& rect) {
     if(!rect.isNull() && !rect.isEmpty() && listView_ && listView_->viewport()) {
-        listView_->viewport()->update(rect.adjusted(-kDirtyPadPx, -kDirtyPadPx, kDirtyPadPx, kDirtyPadPx));
+        const int pad = (delegate_ && delegate_->labelBackdropStyle() == LabelBackdropStyle::Halo)
+                            ? std::max(kDirtyPadPx, delegate_->haloRadius() + 4)
+                            : kDirtyPadPx;
+        listView_->viewport()->update(rect.adjusted(-pad, -pad, pad, pad));
     }
 }
 
@@ -3217,6 +3223,9 @@ void DesktopWindow::updateViewportForIndexes(const QModelIndexList& indexes) {
     if(indexes.isEmpty() || !listView_ || !listView_->viewport()) {
         return;
     }
+    const int pad = (delegate_ && delegate_->labelBackdropStyle() == LabelBackdropStyle::Halo)
+                        ? std::max(kDirtyPadPx, delegate_->haloRadius() + 4)
+                        : kDirtyPadPx;
     QRegion dirty;
     for(const QModelIndex& idx : indexes) {
         if(!idx.isValid() || idx.column() != 0) {
@@ -3224,7 +3233,7 @@ void DesktopWindow::updateViewportForIndexes(const QModelIndexList& indexes) {
         }
         const QRect vr = listView_->visualRect(idx);
         if(!vr.isEmpty()) {
-            dirty += vr.adjusted(-kDirtyPadPx, -kDirtyPadPx, kDirtyPadPx, kDirtyPadPx);
+            dirty += vr.adjusted(-pad, -pad, pad, pad);
         }
     }
     if(!dirty.isEmpty()) {

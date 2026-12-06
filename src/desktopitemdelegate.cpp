@@ -29,6 +29,7 @@
 #include <algorithm>
 #include <cmath>
 #include <memory>
+#include <vector>
 
 #include <libfm-qt6/core/fileinfo.h>
 #include <libfm-qt6/foldermodel.h>
@@ -38,9 +39,9 @@ namespace NoctaliaDesktop {
 namespace {
 
 constexpr qreal kIconTextGap = 5.0;
-constexpr qreal kPillPadX = 6.0;
-constexpr qreal kPillPadY = 1.5;
-constexpr qreal kPillRadius = 5.0;
+constexpr qreal kPillPadX = 6.5;
+constexpr qreal kPillPadY = 1.8;
+constexpr qreal kPillRadius = 5.5;
 
 int platePadXForIcon(int iconWidth) {
     return std::clamp(static_cast<int>(std::lround(iconWidth * 0.14)), 5, 11);
@@ -54,9 +55,59 @@ qreal plateRadiusForIcon(int iconWidth) {
     return std::clamp(iconWidth * 0.16, 6.0, 14.0);
 }
 
-int labelWidthForIcon(int iconWidth) {
+int labelWidthForIcon(int iconWidth, const QFontMetricsF& fm) {
     const int plateW = iconWidth + 2 * platePadXForIcon(iconWidth);
-    return std::max(plateW + 18, static_cast<int>(std::lround(iconWidth * 1.68)));
+    // Keep small icons (e.g. 24-36px) wide enough for ~8 Latin / 6 CJK chars so names
+    // do not split mid-word ("DeepSee / k") or truncate extensions to "...df".
+    const int fontFloor = std::clamp(
+        static_cast<int>(std::ceil(fm.horizontalAdvance(QStringLiteral("MMMMMMMM")) * 0.96)),
+        84,
+        112);
+    return std::max({fontFloor, plateW + 24, static_cast<int>(std::lround(iconWidth * 1.72))});
+}
+
+// Fast 2-pass separable box blur over an 8-bit alpha mask (approximates smooth Gaussian halo).
+void boxBlurAlpha8(QImage& mask, int radius) {
+    if(radius <= 0 || mask.isNull() || mask.format() != QImage::Format_Alpha8) {
+        return;
+    }
+    const int w = mask.width();
+    const int h = mask.height();
+    const int diameter = 2 * radius + 1;
+    std::vector<uchar> tmp(static_cast<size_t>(w) * static_cast<size_t>(h), 0);
+
+    for(int pass = 0; pass < 2; ++pass) {
+        // Horizontal pass -> tmp
+        for(int y = 0; y < h; ++y) {
+            const uchar* src = mask.constScanLine(y);
+            uchar* dst = tmp.data() + static_cast<size_t>(y) * static_cast<size_t>(w);
+            int sum = src[0] * (radius + 1);
+            for(int i = 1; i <= radius; ++i) {
+                sum += src[std::min(i, w - 1)];
+            }
+            for(int x = 0; x < w; ++x) {
+                dst[x] = static_cast<uchar>(sum / diameter);
+                const int remX = std::max(0, x - radius);
+                const int addX = std::min(w - 1, x + radius + 1);
+                sum += src[addX] - src[remX];
+            }
+        }
+        // Vertical pass -> mask
+        for(int x = 0; x < w; ++x) {
+            int sum = tmp[static_cast<size_t>(x)] * (radius + 1);
+            for(int i = 1; i <= radius; ++i) {
+                const int sy = std::min(i, h - 1);
+                sum += tmp[static_cast<size_t>(sy) * static_cast<size_t>(w) + static_cast<size_t>(x)];
+            }
+            for(int y = 0; y < h; ++y) {
+                mask.scanLine(y)[x] = static_cast<uchar>(sum / diameter);
+                const int remY = std::max(0, y - radius);
+                const int addY = std::min(h - 1, y + radius + 1);
+                sum += tmp[static_cast<size_t>(addY) * static_cast<size_t>(w) + static_cast<size_t>(x)]
+                       - tmp[static_cast<size_t>(remY) * static_cast<size_t>(w) + static_cast<size_t>(x)];
+            }
+        }
+    }
 }
 
 bool isOpaqueThumbnailCard(const QPixmap& pixmap) {
@@ -85,6 +136,9 @@ DesktopItemDelegate::DesktopItemDelegate(QAbstractItemView* view, QObject* paren
     : Fm::FolderItemDelegate(view, parent),
       theme_(),
       maxTextLines_(2),
+      labelBackdropStyle_(LabelBackdropStyle::ScrimPill),
+      haloRadius_(4),
+      haloStrength_(100),
       showUntrustedBadge_(false),
       showSymlinkBadge_(true),
       dimHiddenFiles_(true),
@@ -93,7 +147,8 @@ DesktopItemDelegate::DesktopItemDelegate(QAbstractItemView* view, QObject* paren
       tightBoundsByFile_(),
       tightBoundsByKey_(),
       opaqueByFile_(),
-      opaqueByKey_() {
+      opaqueByKey_(),
+      haloPixmapCache_() {
 }
 
 DesktopItemDelegate::~DesktopItemDelegate() = default;
@@ -103,6 +158,7 @@ void DesktopItemDelegate::invalidateIconCaches() {
     tightBoundsByKey_.clear();
     opaqueByFile_.clear();
     opaqueByKey_.clear();
+    haloPixmapCache_.clear();
 }
 
 void DesktopItemDelegate::invalidateIconCacheForFile(const QString& fileName) {
@@ -174,10 +230,45 @@ bool DesktopItemDelegate::isOpaqueCardCached(
 void DesktopItemDelegate::setTheme(const DesktopTheme& theme) {
     theme_ = theme;
     setShadowColor(theme.labelShadowColor);
+    haloPixmapCache_.clear();
 }
 
 void DesktopItemDelegate::setMaxTextLines(int lines) {
     maxTextLines_ = std::clamp(lines, 1, 4);
+    haloPixmapCache_.clear();
+}
+
+void DesktopItemDelegate::setLabelBackdropStyle(LabelBackdropStyle style) {
+    if(labelBackdropStyle_ != style) {
+        labelBackdropStyle_ = style;
+        haloPixmapCache_.clear();
+    }
+}
+
+void DesktopItemDelegate::setHaloRadius(int radiusPx) {
+    const int clamped = std::clamp(radiusPx, 1, 10);
+    if(haloRadius_ != clamped) {
+        haloRadius_ = clamped;
+        haloPixmapCache_.clear();
+    }
+}
+
+void DesktopItemDelegate::setHaloStrength(int strengthPercent) {
+    const int clamped = std::clamp(strengthPercent, 0, 200);
+    if(haloStrength_ != clamped) {
+        haloStrength_ = clamped;
+        haloPixmapCache_.clear();
+    }
+}
+
+QFont DesktopItemDelegate::effectiveLabelFont(const QFont& baseFont) {
+    QFont f = baseFont;
+    // Match macOS Finder desktop typography: bump default Normal weight (400) gently to Medium (500)
+    // so thin Latin and CJK strokes remain crisp over bright or textured wallpapers.
+    if(f.weight() == QFont::Normal) {
+        f.setWeight(QFont::Medium);
+    }
+    return f;
 }
 
 void DesktopItemDelegate::setShowUntrustedBadge(bool show) {
@@ -196,10 +287,11 @@ void DesktopItemDelegate::setDimHiddenFiles(bool dim) {
 QSize DesktopItemDelegate::computeCellSize(const QFont& font) const {
     const QSize iconSz = iconSize().isValid() ? iconSize() : QSize(64, 64);
     const QSize margins = getMargins();
-    const QFontMetricsF fm(font);
+    const QFont labelFont = effectiveLabelFont(font);
+    const QFontMetricsF fm(labelFont);
 
     const int plateH = iconSz.height() + 2 * platePadYForIcon(iconSz.height());
-    const int textW = labelWidthForIcon(iconSz.width());
+    const int textW = labelWidthForIcon(iconSz.width(), fm);
     const qreal lineH = std::ceil(fm.height());
 
     const int cellW = textW + 2 * margins.width() + static_cast<int>(std::ceil(2.0 * kPillPadX));
@@ -208,7 +300,7 @@ QSize DesktopItemDelegate::computeCellSize(const QFont& font) const {
                       + static_cast<int>(std::ceil(kIconTextGap))
                       + static_cast<int>(std::ceil(maxTextLines_ * lineH + 2.0 * kPillPadY))
                       + margins.height()
-                      + 2;
+                      + 3;
     return QSize(cellW, cellH);
 }
 
@@ -251,8 +343,9 @@ DesktopItemDelegate::ItemLayout DesktopItemDelegate::computeItemLayout(
     layout.plateRadius = plateRadiusForIcon(iconSz.width());
     computeIconRects(cellRect, layout.iconPlateRect, layout.iconRect, textTop);
 
+    const QFont labelFont = effectiveLabelFont(font);
     const qreal maxTextW = std::max<qreal>(24.0, cellRect.width() - 2.0 * (margins.width() + kPillPadX));
-    const QFontMetricsF fm(font);
+    const QFontMetricsF fm(labelFont);
     const qreal lineH = std::ceil(fm.height());
     layout.textAreaRect = QRectF(
         cellRect.left() + (cellRect.width() - maxTextW) * 0.5,
@@ -264,7 +357,7 @@ DesktopItemDelegate::ItemLayout DesktopItemDelegate::computeItemLayout(
         return layout;
     }
 
-    QTextLayout textLayout(text, font);
+    QTextLayout textLayout(text, labelFont);
     QTextOption textOpt;
     textOpt.setAlignment(Qt::AlignHCenter);
     textOpt.setWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
@@ -293,7 +386,7 @@ DesktopItemDelegate::ItemLayout DesktopItemDelegate::computeItemLayout(
             lineStr = text.mid(start, len).trimmed();
         }
 
-        const qreal advanceW = std::min(maxTextW, std::ceil(fm.horizontalAdvance(lineStr)));
+        const qreal advanceW = std::min(maxTextW, std::ceil(fm.horizontalAdvance(lineStr)) + 1.0);
         const QRectF lineRect(
             cellRect.left() + (cellRect.width() - advanceW) * 0.5,
             y,
@@ -826,9 +919,30 @@ void DesktopItemDelegate::paintExpandedStackHeader(
     drawStackCountBadge(painter, layout.iconPlateRect, count, hovered);
 
     if(!layout.lines.isEmpty()) {
-        drawShadowedText(painter, layout.lines, font);
+        drawLabelWithBackdrop(painter, layout.lines, effectiveLabelFont(font));
     }
     painter->restore();
+}
+
+QPainterPath DesktopItemDelegate::buildMergedPillPath(
+    const QVector<WrappedLine>& lines,
+    qreal padX,
+    qreal padY,
+    qreal radius) {
+    QPainterPath merged;
+    merged.setFillRule(Qt::WindingFill);
+    for(int i = 0; i < lines.size(); ++i) {
+        const qreal extraBottom = (i + 1 < lines.size()) ? 1.8 : 0.0;
+        const QRectF pillRect = lines[i].rect.adjusted(
+            -padX,
+            -padY,
+            padX,
+            padY + extraBottom);
+        QPainterPath linePath;
+        linePath.addRoundedRect(pillRect, radius, radius);
+        merged = (i == 0) ? linePath : merged.united(linePath);
+    }
+    return merged;
 }
 
 void DesktopItemDelegate::drawSelectedPill(
@@ -839,32 +953,156 @@ void DesktopItemDelegate::drawSelectedPill(
         return;
     }
 
-    QPainterPath merged;
-    merged.setFillRule(Qt::WindingFill);
-    for(int i = 0; i < lines.size(); ++i) {
-        const qreal extraBottom = (i + 1 < lines.size()) ? 1.5 : 0.0;
-        const QRectF pillRect = lines[i].rect.adjusted(
-            -kPillPadX,
-            -kPillPadY,
-            kPillPadX,
-            kPillPadY + extraBottom);
-        QPainterPath linePath;
-        linePath.addRoundedRect(pillRect, kPillRadius, kPillRadius);
-        merged = (i == 0) ? linePath : merged.united(linePath);
-    }
+    const QPainterPath merged = buildMergedPillPath(lines, kPillPadX, kPillPadY, kPillRadius);
 
     painter->save();
     painter->setRenderHint(QPainter::Antialiasing, true);
     painter->setPen(Qt::NoPen);
     // Subtle grounding shadow beneath the selected pill for contrast on bright wallpapers.
-    painter->setBrush(QColor(0, 0, 0, 46));
+    painter->setBrush(QColor(0, 0, 0, 56));
     painter->drawPath(merged.translated(0.0, 1.0));
     painter->setBrush(fillColor);
     painter->drawPath(merged);
     painter->restore();
 }
 
-void DesktopItemDelegate::drawShadowedText(
+void DesktopItemDelegate::drawBlurredHaloText(
+    QPainter* painter,
+    const QVector<WrappedLine>& lines,
+    const QFont& font,
+    const QColor& textColor,
+    const QColor& haloColor) const {
+    if(lines.isEmpty()) {
+        return;
+    }
+
+    if(haloStrength_ <= 0 || haloColor.alpha() <= 0) {
+        painter->save();
+        painter->setRenderHint(QPainter::TextAntialiasing, true);
+        painter->setFont(font);
+        painter->setPen(textColor);
+        for(const WrappedLine& line : lines) {
+            painter->drawText(line.rect.adjusted(-1.0, 0.0, 1.0, 0.0), Qt::AlignCenter, line.text);
+        }
+        painter->restore();
+        return;
+    }
+
+    const qreal dpr = (painter->device() && painter->device()->devicePixelRatioF() > 0.0)
+                          ? painter->device()->devicePixelRatioF()
+                          : 1.0;
+
+    QRectF unionRect = lines.constFirst().rect;
+    QString keyText;
+    for(const WrappedLine& line : lines) {
+        unionRect = unionRect.united(line.rect);
+        keyText.append(line.text);
+        keyText.append(QLatin1Char('\n'));
+    }
+
+    const int haloPadLogical = std::clamp(haloRadius_ * 2 + 1, 4, 18);
+    const QRectF logicalBox = unionRect.adjusted(-haloPadLogical, -haloPadLogical, haloPadLogical, haloPadLogical);
+    const QString cacheKey = QStringLiteral("%1|%2|%3|%4|%5|%6|%7|%8")
+                                 .arg(keyText,
+                                      font.key(),
+                                      textColor.name(QColor::HexArgb),
+                                      haloColor.name(QColor::HexArgb))
+                                 .arg(static_cast<int>(std::lround(logicalBox.width())))
+                                 .arg(static_cast<int>(std::lround(dpr * 100.0)))
+                                 .arg(haloRadius_)
+                                 .arg(haloStrength_);
+
+    auto it = haloPixmapCache_.constFind(cacheKey);
+    if(it == haloPixmapCache_.cend()) {
+        const int pixW = std::max(1, static_cast<int>(std::ceil(logicalBox.width() * dpr)));
+        const int pixH = std::max(1, static_cast<int>(std::ceil(logicalBox.height() * dpr)));
+
+        // Render glyphs into an alpha mask and apply a smooth 360-degree Gaussian-like blur
+        // so light text remains cleanly separated even against pure white wallpapers.
+        QImage alphaWide(pixW, pixH, QImage::Format_Alpha8);
+        alphaWide.setDevicePixelRatio(dpr);
+        alphaWide.fill(0);
+        {
+            QPainter mp(&alphaWide);
+            mp.setRenderHint(QPainter::TextAntialiasing, true);
+            mp.setFont(font);
+            mp.setPen(Qt::white);
+            mp.translate(-logicalBox.topLeft());
+            for(const WrappedLine& line : lines) {
+                mp.drawText(line.rect.adjusted(-1.0, 0.0, 1.0, 0.0), Qt::AlignCenter, line.text);
+            }
+        }
+        // Reset DPR to 1.0 before physical-pixel box blur and DestinationIn compositing.
+        alphaWide.setDevicePixelRatio(1.0);
+
+        QImage alphaTight = alphaWide.copy();
+        const int widePx = std::max(1, static_cast<int>(std::lround(haloRadius_ * 0.9 * dpr)));
+        const int tightPx = std::max(1, static_cast<int>(std::lround(std::max(1.0, haloRadius_ * 0.34) * dpr)));
+        boxBlurAlpha8(alphaWide, widePx);
+        boxBlurAlpha8(alphaTight, tightPx);
+
+        const double strength = static_cast<double>(haloStrength_) / 100.0;
+        // Scale blur mask gain with user-configured strength (100% matches balanced default).
+        auto boostMask = [](QImage& mask, double gain) {
+            const int w = mask.width();
+            const int h = mask.height();
+            for(int y = 0; y < h; ++y) {
+                uchar* row = mask.scanLine(y);
+                for(int x = 0; x < w; ++x) {
+                    if(row[x] > 0) {
+                        row[x] = static_cast<uchar>(std::min(255, static_cast<int>(std::lround(row[x] * gain))));
+                    }
+                }
+            }
+        };
+        boostMask(alphaWide, std::clamp(2.45 * strength, 0.0, 5.2));
+        boostMask(alphaTight, std::clamp(2.05 * strength, 0.0, 4.6));
+
+        QImage composed(pixW, pixH, QImage::Format_ARGB32_Premultiplied);
+        composed.setDevicePixelRatio(dpr);
+        composed.fill(Qt::transparent);
+        {
+            QPainter cp(&composed);
+            cp.setRenderHint(QPainter::TextAntialiasing, true);
+
+            const qreal baseAlpha = haloColor.alphaF();
+            const qreal alphaBoost = static_cast<qreal>(std::clamp(strength, 0.0, 1.35));
+            auto tintAndBlit = [&](const QImage& mask, qreal dyLogical, qreal alphaFactor) {
+                QImage tinted(pixW, pixH, QImage::Format_ARGB32_Premultiplied);
+                tinted.fill(Qt::transparent);
+                QPainter tp(&tinted);
+                QColor c = haloColor;
+                c.setAlphaF(std::clamp(baseAlpha * alphaFactor * alphaBoost, 0.0, 1.0));
+                tp.fillRect(tinted.rect(), c);
+                tp.setCompositionMode(QPainter::CompositionMode_DestinationIn);
+                tp.drawImage(0, 0, mask);
+                tp.end();
+                tinted.setDevicePixelRatio(dpr);
+                cp.drawImage(QPointF(0.0, dyLogical), tinted);
+            };
+
+            const qreal wideDropY = std::clamp(haloRadius_ * 0.22, 0.4, 2.0);
+            tintAndBlit(alphaWide, wideDropY, 0.92);
+            tintAndBlit(alphaTight, 0.35, 1.0);
+
+            cp.setFont(font);
+            cp.setPen(textColor);
+            cp.translate(-logicalBox.topLeft());
+            for(const WrappedLine& line : lines) {
+                cp.drawText(line.rect.adjusted(-1.0, 0.0, 1.0, 0.0), Qt::AlignCenter, line.text);
+            }
+        }
+
+        if(haloPixmapCache_.size() >= 256) {
+            haloPixmapCache_.clear();
+        }
+        it = haloPixmapCache_.insert(cacheKey, QPixmap::fromImage(composed));
+    }
+
+    painter->drawPixmap(logicalBox.topLeft(), it.value());
+}
+
+void DesktopItemDelegate::drawLabelWithBackdrop(
     QPainter* painter,
     const QVector<WrappedLine>& lines,
     const QFont& font) const {
@@ -872,39 +1110,71 @@ void DesktopItemDelegate::drawShadowedText(
         return;
     }
 
-    painter->save();
-    painter->setFont(font);
+    const QColor baseFg = theme_.labelColor.isValid() ? theme_.labelColor : QColor(Qt::white);
     const QColor baseShadow = theme_.labelShadowColor.isValid()
                                   ? theme_.labelShadowColor
-                                  : QColor(0, 0, 0, 195);
+                                  : QColor(0, 0, 0, 210);
 
-    if(baseShadow.alpha() > 0) {
-        struct ShadowPass {
-            qreal dx;
-            qreal dy;
-            qreal alphaScale;
-        };
-        // Soft layered shadow approximates Gaussian drop shadow with minimal CPU cost.
-        static constexpr ShadowPass kPasses[] = {
-            {0.0, 1.8, 0.34},
-            {-0.8, 1.0, 0.28},
-            {0.8, 1.0, 0.28},
-            {0.0, 1.0, 0.72},
-            {0.0, 0.0, 0.22},
-        };
-        for(const ShadowPass& pass : kPasses) {
-            QColor c = baseShadow;
-            c.setAlpha(std::clamp(static_cast<int>(std::lround(baseShadow.alpha() * pass.alphaScale)), 0, 255));
-            painter->setPen(c);
-            for(const WrappedLine& line : lines) {
-                painter->drawText(line.rect.translated(pass.dx, pass.dy), Qt::AlignCenter, line.text);
-            }
+    if(labelBackdropStyle_ == LabelBackdropStyle::Halo) {
+        drawBlurredHaloText(painter, lines, font, baseFg, baseShadow);
+        return;
+    }
+
+    const QPainterPath pillPath = buildMergedPillPath(lines, kPillPadX, kPillPadY, kPillRadius);
+    QColor pillBg;
+    QColor pillBorder;
+    QColor textColor;
+    QColor textShadow;
+
+    if(labelBackdropStyle_ == LabelBackdropStyle::ThemePill) {
+        // Frosted glass capsule matching Noctalia's active light/dark bar & dock surfaces.
+        pillBg = theme_.surfaceColor;
+        pillBg.setAlpha(theme_.isDark ? 178 : 206);
+        pillBorder = theme_.isDark ? QColor(255, 255, 255, 48) : QColor(0, 0, 0, 28);
+        textColor = theme_.onSurfaceColor;
+        textShadow = theme_.isDark ? QColor(0, 0, 0, 120) : QColor(255, 255, 255, 110);
+    }
+    else {
+        // ScrimPill (default): adaptive translucent contrast backdrop keeping labels
+        // WCAG-AA legible even over pure #FFFFFF white while blending smoothly on dark wallpaper.
+        const bool fgIsLight = ThemePaletteParser::relativeLuminance(baseFg) >= 0.42;
+        if(fgIsLight) {
+            pillBg = QColor(14, 17, 24, 148);
+            pillBorder = QColor(255, 255, 255, 36);
+            textColor = baseFg;
+            textShadow = QColor(0, 0, 0, 165);
+        }
+        else {
+            pillBg = QColor(246, 248, 252, 204);
+            pillBorder = QColor(0, 0, 0, 32);
+            textColor = baseFg;
+            textShadow = QColor(255, 255, 255, 130);
         }
     }
 
-    painter->setPen(theme_.labelColor);
+    painter->save();
+    painter->setRenderHint(QPainter::Antialiasing, true);
+    painter->setRenderHint(QPainter::TextAntialiasing, true);
+
+    // Subtle lift shadow under the capsule for crisp separation on bright/noisy backgrounds.
+    painter->setPen(Qt::NoPen);
+    painter->setBrush(QColor(0, 0, 0, labelBackdropStyle_ == LabelBackdropStyle::ThemePill && !theme_.isDark ? 24 : 36));
+    painter->drawPath(pillPath.translated(0.0, 0.9));
+
+    painter->setBrush(pillBg);
+    painter->setPen(QPen(pillBorder, 0.75));
+    painter->drawPath(pillPath);
+
+    painter->setFont(font);
+    if(textShadow.alpha() > 0) {
+        painter->setPen(textShadow);
+        for(const WrappedLine& line : lines) {
+            painter->drawText(line.rect.adjusted(-1.0, 0.0, 1.0, 0.0).translated(0.0, 0.8), Qt::AlignCenter, line.text);
+        }
+    }
+    painter->setPen(textColor);
     for(const WrappedLine& line : lines) {
-        painter->drawText(line.rect, Qt::AlignCenter, line.text);
+        painter->drawText(line.rect.adjusted(-1.0, 0.0, 1.0, 0.0), Qt::AlignCenter, line.text);
     }
     painter->restore();
 }
@@ -1021,18 +1291,19 @@ void DesktopItemDelegate::paint(
 
     // 3. Filename label (skipped while inline editor covers it)
     if(!isEditing && !layout.lines.isEmpty()) {
+        const QFont labelFont = effectiveLabelFont(opt.font);
         if(isSelected) {
             const QColor pillBg = isActive ? theme_.accentColor : theme_.inactivePillColor;
             const QColor pillFg = isActive ? theme_.onAccentColor : theme_.onInactivePillColor;
             drawSelectedPill(painter, layout.lines, pillBg);
-            painter->setFont(opt.font);
+            painter->setFont(labelFont);
             painter->setPen(pillFg);
             for(const WrappedLine& line : layout.lines) {
-                painter->drawText(line.rect, Qt::AlignCenter, line.text);
+                painter->drawText(line.rect.adjusted(-1.0, 0.0, 1.0, 0.0), Qt::AlignCenter, line.text);
             }
         }
         else {
-            drawShadowedText(painter, layout.lines, opt.font);
+            drawLabelWithBackdrop(painter, layout.lines, labelFont);
         }
     }
 

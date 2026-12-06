@@ -50,7 +50,7 @@ cmake --install build --prefix /usr/local
 
 配置文件位于 `$XDG_CONFIG_HOME/noctalia-desktop/<profile>/settings.conf`，各输出图标坐标保存于同目录的 `desktop-items-<output>.conf`。程序注册独立会话总线服务 `org.noctalia.Desktop`（对象路径 `/Desktop`），不占用 `org.pcmanfm.PCManFM` 或 `org.freedesktop.FileManager1`，可与系统已安装的 `pcmanfm-qt` 并行共存。
 
-默认桌面交互对齐 macOS Finder 习惯：按 `Return` / `Enter` 或延迟单击已选中项的文件名标签触发内联重命名（自动选中不含扩展名的文件名主干），按 `Ctrl+O` 或双击打开项目，按 `Ctrl+I` / `Alt+Return` 查看属性，按 `Space` 切换快速预览（优先调用 `QuickLookCommand`、其次自动探测 `sushi` / `gloobus-preview`，缺失时使用内置轻量图片/文本/元数据预览窗）。上述行为与 `!` 未信任角标显示均可在偏好设置中调整。
+默认桌面交互对齐 macOS Finder 习惯：按 `Return` / `Enter` 或延迟单击已选中项的文件名标签触发内联重命名（自动选中不含扩展名的文件名主干），按 `Ctrl+O` 或双击打开项目，按 `Ctrl+I` / `Alt+Return` 查看属性，按 `Space` 切换快速预览（优先调用 `QuickLookCommand`、其次自动探测 `sushi` / `gloobus-preview`，缺失时使用内置轻量图片/文本/元数据预览窗）。桌面文件名默认启用 `Medium` 字重与 `[Desktop] LabelBackdrop=scrim` 自适应半透明对比度胶囊（另支持跟随 Noctalia 暗亮模式的 `theme-pill` 磨砂胶囊与无边框 360° 柔和模糊光晕 `halo`，其中 `halo` 支持按 `LabelHaloRadius` `1–10 px`、`LabelHaloStrength` `0–200 %` 及 `ShadowColor` 颜色与透明度调节），并为小尺寸图标保留足够标签宽度，保证在纯白、纯黑与高反差壁纸下清晰可读。上述行为与 `!` 未信任角标显示均可在偏好设置中调整。
 
 当 `FollowNoctaliaTheme=true` 时，程序会通过 Noctalia IPC（`theme-mode-get`）与 `~/.local/state/noctalia/settings.toml` 监听暗亮模式，并自动监视以下配色文件以热更新选中胶囊高亮色与框选色（兼容 `noctalia theme --both` / 单模式 JSON 与 `pywal` 格式）：
 

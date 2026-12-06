@@ -177,9 +177,9 @@ DesktopTheme ThemePaletteParser::buildTheme(
         t.iconHoverFill = QColor(255, 255, 255, 24);
     }
     else {
-        t.iconSelectFill = QColor(0, 0, 0, 62);
-        t.iconSelectBorder = QColor(255, 255, 255, 140);
-        t.iconHoverFill = QColor(0, 0, 0, 28);
+        t.iconSelectFill = QColor(0, 0, 0, 52);
+        t.iconSelectBorder = QColor(0, 0, 0, 76);
+        t.iconHoverFill = QColor(0, 0, 0, 30);
     }
 
     QColor rbFill = resolvedAccent;
@@ -211,6 +211,31 @@ DesktopTheme ThemePaletteParser::buildTheme(
 
     t.source = source.isEmpty() ? QStringLiteral("default") : source;
     return t;
+}
+
+QString ThemePaletteParser::labelBackdropToString(LabelBackdropStyle style) {
+    switch(style) {
+    case LabelBackdropStyle::ThemePill:
+        return QStringLiteral("theme-pill");
+    case LabelBackdropStyle::Halo:
+        return QStringLiteral("halo");
+    case LabelBackdropStyle::ScrimPill:
+    default:
+        return QStringLiteral("scrim");
+    }
+}
+
+LabelBackdropStyle ThemePaletteParser::labelBackdropFromString(const QString& str) {
+    const QString lowered = str.trimmed().toLower();
+    if(lowered == QLatin1String("theme-pill") || lowered == QLatin1String("theme")
+       || lowered == QLatin1String("glass")) {
+        return LabelBackdropStyle::ThemePill;
+    }
+    if(lowered == QLatin1String("halo") || lowered == QLatin1String("shadow")
+       || lowered == QLatin1String("none")) {
+        return LabelBackdropStyle::Halo;
+    }
+    return LabelBackdropStyle::ScrimPill;
 }
 
 int ThemePaletteParser::renameSelectionLength(const QString& fileName, bool isDir) {

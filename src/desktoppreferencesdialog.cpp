@@ -18,6 +18,7 @@
 #include "surface.h"
 #include "xdgdir.h"
 
+#include <QAbstractSlider>
 #include <QAbstractSpinBox>
 #include <QComboBox>
 #include <QDir>
@@ -79,6 +80,23 @@ DesktopPreferencesDialog::DesktopPreferencesDialog(QWidget* parent, Qt::WindowFl
     ui_.font->setFont(settings.desktopFont());
     ui_.textColor->setColor(settings.desktopFgColor());
     ui_.shadowColor->setColor(settings.desktopShadowColor());
+    ui_.labelBackdrop->addItem(tr("Adaptive contrast pill (recommended)"), static_cast<int>(LabelBackdropStyle::ScrimPill));
+    ui_.labelBackdrop->addItem(tr("Noctalia glass pill (follows light/dark)"), static_cast<int>(LabelBackdropStyle::ThemePill));
+    ui_.labelBackdrop->addItem(tr("Soft 360° blur halo (borderless)"), static_cast<int>(LabelBackdropStyle::Halo));
+    const int backdropIdx = ui_.labelBackdrop->findData(static_cast<int>(settings.labelBackdropStyle()));
+    ui_.labelBackdrop->setCurrentIndex(backdropIdx >= 0 ? backdropIdx : 0);
+
+    ui_.haloRadiusSlider->setValue(settings.labelHaloRadius());
+    ui_.haloRadius->setValue(settings.labelHaloRadius());
+    connect(ui_.haloRadiusSlider, &QSlider::valueChanged, ui_.haloRadius, &QSpinBox::setValue);
+    connect(ui_.haloRadius, &QSpinBox::valueChanged, ui_.haloRadiusSlider, &QSlider::setValue);
+
+    ui_.haloStrengthSlider->setValue(settings.labelHaloStrength());
+    ui_.haloStrength->setValue(settings.labelHaloStrength());
+    connect(ui_.haloStrengthSlider, &QSlider::valueChanged, ui_.haloStrength, &QSpinBox::setValue);
+    connect(ui_.haloStrength, &QSpinBox::valueChanged, ui_.haloStrengthSlider, &QSlider::setValue);
+
+    connect(ui_.labelBackdrop, &QComboBox::currentIndexChanged, this, &DesktopPreferencesDialog::updateThemeControlStates);
     ui_.followNoctaliaTheme->setChecked(settings.followNoctaliaTheme());
     ui_.themePalettePath->setText(settings.themePalettePath());
     const bool hasCustomAccent = settings.desktopAccentColor().isValid();
@@ -182,7 +200,7 @@ DesktopPreferencesDialog::DesktopPreferencesDialog(QWidget* parent, Qt::WindowFl
     ui_.showNoctaliaMenuActions->setChecked(settings.showNoctaliaMenuActions());
 
     // Allow long combo box descriptions to shrink cleanly when narrowing the dialog.
-    for(QComboBox* box : {ui_.layoutAnchor, ui_.arrangeMode, ui_.stackGroupBy, ui_.surfaceLayer, ui_.keyboardFocus}) {
+    for(QComboBox* box : {ui_.labelBackdrop, ui_.layoutAnchor, ui_.arrangeMode, ui_.stackGroupBy, ui_.surfaceLayer, ui_.keyboardFocus}) {
         box->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
         box->setMinimumContentsLength(16);
     }
@@ -275,12 +293,18 @@ void DesktopPreferencesDialog::installWheelGuards(QWidget* root) {
         spin->setFocusPolicy(Qt::StrongFocus);
         spin->installEventFilter(this);
     }
+    const auto sliders = root->findChildren<QAbstractSlider*>();
+    for(QAbstractSlider* slider : sliders) {
+        slider->setFocusPolicy(Qt::StrongFocus);
+        slider->installEventFilter(this);
+    }
 }
 
 bool DesktopPreferencesDialog::eventFilter(QObject* watched, QEvent* event) {
     if(event && event->type() == QEvent::Wheel) {
         if(auto* w = qobject_cast<QWidget*>(watched)) {
-            if((qobject_cast<QComboBox*>(w) || qobject_cast<QAbstractSpinBox*>(w)) && !w->hasFocus()) {
+            if((qobject_cast<QComboBox*>(w) || qobject_cast<QAbstractSpinBox*>(w) || qobject_cast<QAbstractSlider*>(w))
+               && !w->hasFocus()) {
                 // Forward wheel events to the enclosing QScrollArea instead of mutating unfocused controls.
                 event->ignore();
                 return true;
@@ -376,6 +400,14 @@ void DesktopPreferencesDialog::onArrangeModeChanged(int index) {
 
 void DesktopPreferencesDialog::updateThemeControlStates() {
     const bool follow = ui_.followNoctaliaTheme->isChecked();
+    const bool isHalo = static_cast<LabelBackdropStyle>(ui_.labelBackdrop->currentData().toInt())
+                        == LabelBackdropStyle::Halo;
+    ui_.haloRadiusLabel->setEnabled(isHalo);
+    ui_.haloRadiusSlider->setEnabled(isHalo);
+    ui_.haloRadius->setEnabled(isHalo);
+    ui_.haloStrengthLabel->setEnabled(isHalo);
+    ui_.haloStrengthSlider->setEnabled(isHalo);
+    ui_.haloStrength->setEnabled(isHalo);
     ui_.themePalettePath->setEnabled(follow);
     ui_.browsePalettePath->setEnabled(follow);
     ui_.accentColor->setEnabled(ui_.useCustomAccent->isChecked());
@@ -430,6 +462,9 @@ void DesktopPreferencesDialog::applySettings() {
     settings.setDesktopFont(ui_.font->font());
     settings.setDesktopFgColor(ui_.textColor->color());
     settings.setDesktopShadowColor(ui_.shadowColor->color());
+    settings.setLabelBackdropStyle(static_cast<LabelBackdropStyle>(ui_.labelBackdrop->currentData().toInt()));
+    settings.setLabelHaloRadius(ui_.haloRadius->value());
+    settings.setLabelHaloStrength(ui_.haloStrength->value());
     settings.setFollowNoctaliaTheme(ui_.followNoctaliaTheme->isChecked());
     settings.setThemePalettePath(ui_.themePalettePath->text());
     settings.setDesktopAccentColor(ui_.useCustomAccent->isChecked() ? ui_.accentColor->color() : QColor());

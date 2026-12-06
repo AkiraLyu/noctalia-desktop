@@ -21,6 +21,12 @@ class QTimer;
 
 namespace NoctaliaDesktop {
 
+enum class LabelBackdropStyle {
+    ScrimPill, // Adaptive contrast smoke/frosted pill (default: legible on any wallpaper)
+    ThemePill, // Follows Noctalia surfaceColor/onSurfaceColor light/dark glass capsule
+    Halo       // Borderless macOS floating text with 360-degree Gaussian-blurred halo
+};
+
 struct DesktopTheme {
     bool isDark = true;
 
@@ -88,6 +94,9 @@ public:
         const QColor& onSurface,
         const QColor& outline,
         const QString& source);
+
+    static QString labelBackdropToString(LabelBackdropStyle style);
+    static LabelBackdropStyle labelBackdropFromString(const QString& str);
 
     // Pure macOS Finder helper: returns length of the filename stem before the extension
     // (selects full name for directories and leading-dot dotfiles like ".bashrc").
