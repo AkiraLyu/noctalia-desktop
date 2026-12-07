@@ -29,7 +29,6 @@
 #include <QCloseEvent>
 #include <QCollator>
 #include <QContextMenuEvent>
-#include <QCursor>
 #include <QDir>
 #include <QDrag>
 #include <QDragMoveEvent>
@@ -1305,9 +1304,9 @@ void DesktopWindow::onFileClicked(int type, const std::shared_ptr<const Fm::File
         if(type == Fm::FolderView::ActivatedClick) {
             return;
         }
-        QMenu menu(this);
-        addDesktopActions(&menu);
-        menu.exec(QCursor::pos());
+        auto* menu = new QMenu(this);
+        addDesktopActions(menu);
+        popupContextMenu(menu);
         return;
     }
 
@@ -1331,15 +1330,15 @@ void DesktopWindow::onFileClicked(int type, const std::shared_ptr<const Fm::File
         if(const auto vol = volumeForFile(fileInfo); vol.has_value() && selectedIndexes().size() == 1) {
             auto* app = static_cast<Application*>(qApp);
             const Settings& settings = app->settings();
-            QMenu menu(this);
+            auto* menu = new QMenu(this);
 
-            QAction* openAct = menu.addAction(QIcon::fromTheme(QStringLiteral("document-open")), tr("Open"));
+            QAction* openAct = menu->addAction(QIcon::fromTheme(QStringLiteral("document-open")), tr("Open"));
             connect(openAct, &QAction::triggered, this, [this, fileInfo] {
                 onFileClicked(Fm::FolderView::ActivatedClick, fileInfo);
             });
 
             if(!vol->localPath.isEmpty()) {
-                QAction* termAct = menu.addAction(
+                QAction* termAct = menu->addAction(
                     QIcon::fromTheme(QStringLiteral("utilities-terminal")),
                     tr("Open in Terminal"));
                 const QString localPath = vol->localPath;
@@ -1348,33 +1347,33 @@ void DesktopWindow::onFileClicked(int type, const std::shared_ptr<const Fm::File
                 });
             }
 
-            QAction* quickLookAct = menu.addAction(
+            QAction* quickLookAct = menu->addAction(
                 QIcon::fromTheme(QStringLiteral("quickview"), QIcon::fromTheme(QStringLiteral("document-preview"))),
                 tr("Quick Look"));
             quickLookAct->setShortcut(QKeySequence(Qt::Key_Space));
             connect(quickLookAct, &QAction::triggered, this, &DesktopWindow::onQuickLookActivated);
 
             if(settings.arrangeMode() != ArrangeMode::KeepSorted && !settings.allSticky()) {
-                menu.addSeparator();
-                QAction* stickAct = menu.addAction(tr("Stic&k to Current Position"));
+                menu->addSeparator();
+                QAction* stickAct = menu->addAction(tr("Stic&k to Current Position"));
                 stickAct->setCheckable(true);
                 stickAct->setChecked(customItemPos_.contains(fileInfo->name()));
                 connect(stickAct, &QAction::toggled, this, &DesktopWindow::onStickToCurrentPos);
             }
-            addMoveToDisplaySubmenu(&menu, {QString::fromStdString(fileInfo->name())});
+            addMoveToDisplaySubmenu(menu, {QString::fromStdString(fileInfo->name())});
 
-            menu.addSeparator();
+            menu->addSeparator();
             const QString detachLabel = vol->canEject
                                             ? tr("Eject \"%1\"").arg(vol->displayName)
                                             : tr("Unmount \"%1\"").arg(vol->displayName);
-            QAction* detachAct = menu.addAction(QIcon::fromTheme(QStringLiteral("media-eject")), detachLabel);
+            QAction* detachAct = menu->addAction(QIcon::fromTheme(QStringLiteral("media-eject")), detachLabel);
             detachAct->setEnabled(vol->canEject || vol->canUnmount);
             const QString rootUri = vol->rootUri;
             connect(detachAct, &QAction::triggered, this, [this, app, rootUri] {
                 app->volumeSource().ejectOrUnmount(rootUri, this);
             });
 
-            QAction* infoAct = menu.addAction(
+            QAction* infoAct = menu->addAction(
                 QIcon::fromTheme(QStringLiteral("document-properties")),
                 tr("Get Info"));
             const MountedVolumeInfo volCopy = *vol;
@@ -1382,30 +1381,30 @@ void DesktopWindow::onFileClicked(int type, const std::shared_ptr<const Fm::File
                 showVolumeProperties(volCopy, fileInfo);
             });
 
-            menu.exec(QCursor::pos());
+            popupContextMenu(menu);
             return;
         }
 
         QString marker;
         if(isManagedShortcut(fileInfo, &marker)) {
             const Settings& settings = static_cast<Application*>(qApp)->settings();
-            QMenu menu(this);
-            QAction* openAct = menu.addAction(QIcon::fromTheme(QStringLiteral("document-open")), tr("Open"));
+            auto* menu = new QMenu(this);
+            QAction* openAct = menu->addAction(QIcon::fromTheme(QStringLiteral("document-open")), tr("Open"));
             connect(openAct, &QAction::triggered, this, [this, fileInfo] {
                 onFileClicked(Fm::FolderView::ActivatedClick, fileInfo);
             });
 
             if(settings.arrangeMode() != ArrangeMode::KeepSorted && !settings.allSticky()) {
-                QAction* stickAct = menu.addAction(tr("Stic&k to Current Position"));
+                QAction* stickAct = menu->addAction(tr("Stic&k to Current Position"));
                 stickAct->setCheckable(true);
                 stickAct->setChecked(customItemPos_.contains(fileInfo->name()));
                 connect(stickAct, &QAction::toggled, this, &DesktopWindow::onStickToCurrentPos);
             }
-            addMoveToDisplaySubmenu(&menu, {QString::fromStdString(fileInfo->name())});
+            addMoveToDisplaySubmenu(menu, {QString::fromStdString(fileInfo->name())});
 
             if(marker == QLatin1String("trash")) {
-                menu.addSeparator();
-                QAction* emptyAct = menu.addAction(QIcon::fromTheme(QStringLiteral("trash-empty")), tr("Empty Trash"));
+                menu->addSeparator();
+                QAction* emptyAct = menu->addAction(QIcon::fromTheme(QStringLiteral("trash-empty")), tr("Empty Trash"));
                 if(readTrashIconIsEmpty(fileInfo)) {
                     emptyAct->setEnabled(false);
                 }
@@ -1417,7 +1416,7 @@ void DesktopWindow::onFileClicked(int type, const std::shared_ptr<const Fm::File
                 });
             }
 
-            menu.exec(QCursor::pos());
+            popupContextMenu(menu);
             return;
         }
     }
@@ -2151,11 +2150,11 @@ void DesktopWindow::showStackContextMenu(
     if(!proxyModel_) {
         return;
     }
-    QMenu menu(this);
+    auto* menu = new QMenu(this);
     const QString key = group.key;
 
     if(isExpanded) {
-        QAction* collapseAct = menu.addAction(
+        QAction* collapseAct = menu->addAction(
             QIcon::fromTheme(QStringLiteral("go-up")),
             tr("Collapse \"%1\" Stack").arg(group.title));
         connect(collapseAct, &QAction::triggered, this, [this, key] {
@@ -2165,7 +2164,7 @@ void DesktopWindow::showStackContextMenu(
         });
     }
     else {
-        QAction* expandAct = menu.addAction(
+        QAction* expandAct = menu->addAction(
             QIcon::fromTheme(QStringLiteral("view-group"), QIcon::fromTheme(QStringLiteral("document-open"))),
             tr("Expand \"%1\" (%n items)", nullptr, static_cast<int>(group.members.size())).arg(group.title));
         connect(expandAct, &QAction::triggered, this, [this, key] {
@@ -2174,17 +2173,17 @@ void DesktopWindow::showStackContextMenu(
             }
         });
         if(topFile) {
-            QAction* previewAct = menu.addAction(
+            QAction* previewAct = menu->addAction(
                 QIcon::fromTheme(QStringLiteral("quickview"), QIcon::fromTheme(QStringLiteral("document-preview"))),
                 tr("Quick Look Top Item"));
             connect(previewAct, &QAction::triggered, this, &DesktopWindow::onQuickLookActivated);
         }
     }
 
-    menu.addSeparator();
-    addStackGroupBySubmenu(&menu);
+    menu->addSeparator();
+    addStackGroupBySubmenu(menu);
     if(proxyModel_->hasCollapsedStacks()) {
-        QAction* expandAllAct = menu.addAction(tr("Expand All Stacks"));
+        QAction* expandAllAct = menu->addAction(tr("Expand All Stacks"));
         connect(expandAllAct, &QAction::triggered, this, [this] {
             if(proxyModel_) {
                 proxyModel_->expandAllStacks();
@@ -2192,7 +2191,7 @@ void DesktopWindow::showStackContextMenu(
         });
     }
     if(proxyModel_->hasExpandedStacks()) {
-        QAction* collapseAllAct = menu.addAction(tr("Collapse All Stacks"));
+        QAction* collapseAllAct = menu->addAction(tr("Collapse All Stacks"));
         connect(collapseAllAct, &QAction::triggered, this, [this] {
             if(proxyModel_) {
                 proxyModel_->collapseAllStacks();
@@ -2200,15 +2199,15 @@ void DesktopWindow::showStackContextMenu(
         });
     }
 
-    menu.addSeparator();
-    QAction* useStacksAct = menu.addAction(tr("Use Stacks"));
+    menu->addSeparator();
+    QAction* useStacksAct = menu->addAction(tr("Use Stacks"));
     useStacksAct->setCheckable(true);
     useStacksAct->setChecked(static_cast<Application*>(qApp)->settings().useStacks());
     connect(useStacksAct, &QAction::triggered, this, [](bool checked) {
         static_cast<Application*>(qApp)->setStacksEnabled(checked);
     });
 
-    menu.exec(QCursor::pos());
+    popupContextMenu(menu);
 }
 
 void DesktopWindow::addDesktopActions(
@@ -4513,7 +4512,11 @@ void DesktopWindow::startFreeDrag(const QModelIndex& primaryIdx) {
         drag->setHotSpot(hotSpot);
     }
 
+    const QPointer<DesktopWindow> guard(this);
     drag->exec(Qt::CopyAction | Qt::MoveAction | Qt::LinkAction, Qt::MoveAction);
+    if(!guard) {
+        return;
+    }
 
     const bool hadDragged = !freeDraggedNames_.empty();
     freeDraggedNames_.clear();

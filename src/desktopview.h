@@ -40,6 +40,7 @@ protected:
     void prepareFileMenu(Fm::FileMenu* menu) override;
     void prepareFolderMenu(Fm::FolderMenu* menu) override;
 
+    static void popupContextMenu(QMenu* menu);
     void addOpenFolderActions(QMenu* menu);
     void launchFiles(Fm::FileInfoList files);
 };

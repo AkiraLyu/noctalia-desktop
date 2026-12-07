@@ -16,7 +16,9 @@
 
 #include <QAbstractScrollArea>
 #include <QAction>
+#include <QCursor>
 #include <QIcon>
+#include <QMenu>
 #include <QMessageBox>
 
 #include <libfm-qt6/filelauncher.h>
@@ -66,7 +68,36 @@ void DesktopView::onFileClicked(int type, const std::shared_ptr<const Fm::FileIn
         return;
     }
 
-    Fm::FolderView::onFileClicked(type, fileInfo);
+    if(type == ContextMenuClick) {
+        // Show the libfm-qt menus here because FolderView runs them synchronously.
+        auto files = selectedFiles();
+        const auto folder = folderInfo();
+        if(fileInfo && !files.empty()) {
+            auto folderPath = path();
+            bool isWritableDir = !folder || folder->isWritable();
+            const auto& first = files.front();
+            if(files.size() == 1 && first->isDir() && first->path().isValid()) {
+                folderPath = first->path();
+                isWritableDir = first->isWritable();
+            }
+
+            auto* menu = new Fm::FileMenu(std::move(files), fileInfo, folderPath, isWritableDir, QString(), childView());
+            menu->setFileLauncher(fileLauncher());
+            menu->addTrustAction();
+            prepareFileMenu(menu);
+            popupContextMenu(menu);
+        }
+        else if(folder) {
+            auto* menu = new Fm::FolderMenu(this, this);
+            prepareFolderMenu(menu);
+            popupContextMenu(menu);
+        }
+    }
+}
+
+void DesktopView::popupContextMenu(QMenu* menu) {
+    menu->setAttribute(Qt::WA_DeleteOnClose);
+    menu->popup(QCursor::pos());
 }
 
 void DesktopView::onOpenInTerminal() {
