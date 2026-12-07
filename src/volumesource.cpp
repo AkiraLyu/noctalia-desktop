@@ -353,11 +353,6 @@ std::optional<MountedVolumeInfo> VolumeSource::findByRootUri(const QString& root
     return std::nullopt;
 }
 
-bool VolumeSource::isActiveVolumeShortcut(const QString& fileName, const QString& expectedUri) const {
-    auto it = activeByFile_.constFind(fileName);
-    return it != activeByFile_.constEnd() && it->rootUri == expectedUri;
-}
-
 QVector<MountedVolumeInfo> VolumeSource::activeVolumes() const {
     QVector<MountedVolumeInfo> list;
     list.reserve(activeByFile_.size());

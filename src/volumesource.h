@@ -105,7 +105,6 @@ public:
 
     std::optional<MountedVolumeInfo> findByFileName(const QString& fileName) const;
     std::optional<MountedVolumeInfo> findByRootUri(const QString& rootUri) const;
-    bool isActiveVolumeShortcut(const QString& fileName, const QString& expectedUri) const;
     QVector<MountedVolumeInfo> activeVolumes() const;
 
     // Asynchronously ejects (or unmounts when non-ejectable) the mounted volume matching rootUri.

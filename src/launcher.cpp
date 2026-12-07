@@ -154,13 +154,22 @@ bool launchDefaultAppInNewWindow(
 
 } // namespace
 
-ExternalLauncher::ExternalLauncher()
+ExternalLauncher::ExternalLauncher(std::function<bool(const Fm::FileInfoPtr&)> isManagedLink)
     : Fm::FileLauncher(),
+      isManagedLink_(std::move(isManagedLink)),
       fileManagerOverride_(),
       sourceWidget_() {
 }
 
 ExternalLauncher::~ExternalLauncher() = default;
+
+ExternalLauncher::ExecAction ExternalLauncher::askExecFile(const Fm::FileInfoPtr& file) {
+    if(file && file->isDesktopEntry() && file->isShortcut() && isManagedLink_(file)) {
+        // libfm-qt follows the parsed shortcut target without launching the desktop entry.
+        return ExecAction::DIRECT_EXEC;
+    }
+    return Fm::FileLauncher::askExecFile(file);
+}
 
 bool ExternalLauncher::isSelfDesktopId(const char* appId) {
     if(!appId) {

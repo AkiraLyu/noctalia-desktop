@@ -70,6 +70,7 @@
 #include <cstring>
 #include <iterator>
 #include <limits>
+#include <memory>
 #include <set>
 #include <unordered_set>
 #include <vector>
@@ -93,6 +94,22 @@ namespace NoctaliaDesktop {
 namespace {
 
 constexpr const char* kShortcutMarkerKey = "X-Noctalia-Desktop-Shortcut";
+
+struct SystemShortcut {
+    const char* fileName;
+    const char* marker;
+    const char* fixedUri;
+
+    QString uri() const {
+        return fixedUri ? QString::fromLatin1(fixedUri) : QString::fromUtf8(Fm::FilePath::homeDir().uri().get());
+    }
+};
+
+constexpr SystemShortcut kTrashShortcut{"trash-can.desktop", "trash", "trash:///"};
+constexpr SystemShortcut kHomeShortcut{"user-home.desktop", "home", nullptr};
+constexpr SystemShortcut kComputerShortcut{"computer.desktop", "computer", "computer:///"};
+constexpr SystemShortcut kNetworkShortcut{"network.desktop", "network", "network:///"};
+
 constexpr const char* kBuiltinCreateActionProp = "_noctalia_builtin_create_action";
 constexpr const char* kRawTemplateTextProp = "_noctalia_raw_template_text";
 constexpr const char* kShortTemplateTextProp = "_noctalia_short_template_text";
@@ -198,20 +215,52 @@ constexpr int kDirtyPadPx = 6;
 constexpr int kMaxFullDragPixmapExtent = 560;
 constexpr int kMaxFullDragPixmapItems = 12;
 
-QString readKeyFileString(const char* filePath, const char* key) {
-    if(!filePath || !key) {
-        return QString();
+using KeyFilePtr = std::unique_ptr<GKeyFile, decltype(&g_key_file_unref)>;
+
+KeyFilePtr loadDesktopEntry(const char* filePath) {
+    KeyFilePtr entry{g_key_file_new(), &g_key_file_unref};
+    if(!g_key_file_load_from_file(entry.get(), filePath, G_KEY_FILE_NONE, nullptr)) {
+        entry.reset();
     }
-    GKeyFile* kf = g_key_file_new();
-    QString value;
-    if(g_key_file_load_from_file(kf, filePath, G_KEY_FILE_NONE, nullptr)) {
-        Fm::CStrPtr raw{g_key_file_get_string(kf, "Desktop Entry", key, nullptr)};
-        if(raw) {
-            value = QString::fromUtf8(raw.get());
-        }
+    return entry;
+}
+
+QString desktopEntryValue(GKeyFile* entry, const char* key) {
+    const Fm::CStrPtr value{g_key_file_get_string(entry, G_KEY_FILE_DESKTOP_GROUP, key, nullptr)};
+    return QString::fromUtf8(value.get());
+}
+
+bool matchesManagedLink(
+    const Fm::FileInfoPtr& file,
+    const char* markerKey,
+    const QString& marker,
+    const QString& uri) {
+    if(!file || !file->isDesktopEntry() || !file->isShortcut() || file->isSymlink()
+       || file->target() != uri.toStdString()) {
+        return false;
     }
-    g_key_file_free(kf);
-    return value;
+    const auto path = file->path().localPath();
+    if(!path) {
+        return false;
+    }
+    const auto entry = loadDesktopEntry(path.get());
+    return entry
+           && desktopEntryValue(entry.get(), G_KEY_FILE_DESKTOP_KEY_TYPE) == QLatin1String(G_KEY_FILE_DESKTOP_TYPE_LINK)
+           && !g_key_file_has_key(entry.get(), G_KEY_FILE_DESKTOP_GROUP, G_KEY_FILE_DESKTOP_KEY_EXEC, nullptr)
+           && desktopEntryValue(entry.get(), markerKey) == marker
+           && desktopEntryValue(entry.get(), G_KEY_FILE_DESKTOP_KEY_URL) == uri;
+}
+
+void writeSystemShortcut(const SystemShortcut& shortcut, const QString& displayName, const char* iconName) {
+    KeyFilePtr entry{g_key_file_new(), &g_key_file_unref};
+    g_key_file_set_string(entry.get(), G_KEY_FILE_DESKTOP_GROUP, G_KEY_FILE_DESKTOP_KEY_TYPE, G_KEY_FILE_DESKTOP_TYPE_LINK);
+    g_key_file_set_string(entry.get(), G_KEY_FILE_DESKTOP_GROUP, G_KEY_FILE_DESKTOP_KEY_URL, shortcut.uri().toUtf8().constData());
+    g_key_file_set_string(entry.get(), G_KEY_FILE_DESKTOP_GROUP, G_KEY_FILE_DESKTOP_KEY_ICON, iconName);
+    g_key_file_set_string(entry.get(), G_KEY_FILE_DESKTOP_GROUP, G_KEY_FILE_DESKTOP_KEY_NAME, displayName.toUtf8().constData());
+    g_key_file_set_string(entry.get(), G_KEY_FILE_DESKTOP_GROUP, kShortcutMarkerKey, shortcut.marker);
+
+    const QString path = XdgDir::readDesktopDir() + QLatin1Char('/') + QLatin1String(shortcut.fileName);
+    g_key_file_save_to_file(entry.get(), path.toUtf8().constData(), nullptr);
 }
 
 bool readTrashIconIsEmpty(const std::shared_ptr<const Fm::FileInfo>& file) {
@@ -222,7 +271,8 @@ bool readTrashIconIsEmpty(const std::shared_ptr<const Fm::FileInfo>& file) {
     if(!local) {
         return false;
     }
-    return readKeyFileString(local.get(), "Icon") == QLatin1String("user-trash");
+    const auto entry = loadDesktopEntry(local.get());
+    return entry && desktopEntryValue(entry.get(), G_KEY_FILE_DESKTOP_KEY_ICON) == QLatin1String("user-trash");
 }
 
 QString sanitizeScreenKey(const QString& screenName, int screenIndex) {
@@ -265,7 +315,12 @@ DesktopWindow::DesktopWindow(int screenIndex, const QString& screenName)
       actionShortcuts_(),
       fgColor_(Qt::white),
       shadowColor_(QColor(0, 0, 0, 180)),
-      fileLauncher_(),
+      fileLauncher_([this](const Fm::FileInfoPtr& file) {
+          if(const auto volume = volumeForFile(file)) {
+              return matchesManagedLink(file, VolumeClassifier::kVolumeMarkerKey, volume->rootUri, volume->rootUri);
+          }
+          return isManagedShortcut(file);
+      }),
       desktopHideItems_(false),
       applyingTransparency_(false),
       screenIndex_(screenIndex),
@@ -319,8 +374,7 @@ DesktopWindow::DesktopWindow(int screenIndex, const QString& screenName)
       springLoadedThisHover_(false),
       springPulseOn_(false),
       dragStartInputSerial_(0),
-      dropRect_(),
-      filesToTrust_() {
+      dropRect_() {
 
     setWindowFlags(Qt::Window | Qt::FramelessWindowHint);
     setAttribute(Qt::WA_DeleteOnClose, false);
@@ -1011,7 +1065,7 @@ void DesktopWindow::updateShortcutsFromSettings(const Settings& settings, bool a
     else {
         destroyTrashMonitor();
         if(allowShortcutRemoval) {
-            scheduleRemove(QStringLiteral("trash-can.desktop"));
+            scheduleRemove(QLatin1String(kTrashShortcut.fileName));
         }
     }
 
@@ -1019,45 +1073,26 @@ void DesktopWindow::updateShortcutsFromSettings(const Settings& settings, bool a
         createHomeShortcut();
     }
     else if(allowShortcutRemoval) {
-        scheduleRemove(QStringLiteral("user-home.desktop"));
+        scheduleRemove(QLatin1String(kHomeShortcut.fileName));
     }
 
     if(ds.contains(QLatin1String("Computer"))) {
         createComputerShortcut();
     }
     else if(allowShortcutRemoval) {
-        scheduleRemove(QStringLiteral("computer.desktop"));
+        scheduleRemove(QLatin1String(kComputerShortcut.fileName));
     }
 
     if(ds.contains(QLatin1String("Network"))) {
         createNetworkShortcut();
     }
     else if(allowShortcutRemoval) {
-        scheduleRemove(QStringLiteral("network.desktop"));
+        scheduleRemove(QLatin1String(kNetworkShortcut.fileName));
     }
 
     if(!toRemove.empty()) {
         Fm::FileOperation::deleteFiles(toRemove, false);
     }
-}
-
-void DesktopWindow::createLinkShortcut(
-    const char* fileName,
-    const QString& displayName,
-    const QString& url,
-    const char* iconName,
-    const char* marker) {
-    GKeyFile* kf = g_key_file_new();
-    g_key_file_set_string(kf, "Desktop Entry", "Type", "Link");
-    g_key_file_set_string(kf, "Desktop Entry", "URL", url.toUtf8().constData());
-    g_key_file_set_string(kf, "Desktop Entry", "Icon", iconName);
-    g_key_file_set_string(kf, "Desktop Entry", "Name", displayName.toUtf8().constData());
-    g_key_file_set_string(kf, "Desktop Entry", kShortcutMarkerKey, marker);
-
-    const QString dir = XdgDir::readDesktopDir();
-    const QByteArray fullPath = (dir + QLatin1Char('/') + QString::fromLatin1(fileName)).toUtf8();
-    g_key_file_save_to_file(kf, fullPath.constData(), nullptr);
-    g_key_file_free(kf);
 }
 
 void DesktopWindow::createTrashShortcut(int items) {
@@ -1072,21 +1107,20 @@ void DesktopWindow::createTrashShortcut(int items) {
     else {
         label = tr("Trash (%n items)", nullptr, items);
     }
-    createLinkShortcut("trash-can.desktop", label, QStringLiteral("trash:///"), iconName, "trash");
+    writeSystemShortcut(kTrashShortcut, label, iconName);
 }
 
 void DesktopWindow::createHomeShortcut() {
-    const QString homeUri = QString::fromUtf8(Fm::FilePath::homeDir().uri().get());
     const QString label = QString::fromLocal8Bit(g_get_user_name());
-    createLinkShortcut("user-home.desktop", label, homeUri, "user-home", "home");
+    writeSystemShortcut(kHomeShortcut, label, "user-home");
 }
 
 void DesktopWindow::createComputerShortcut() {
-    createLinkShortcut("computer.desktop", tr("Computer"), QStringLiteral("computer:///"), "computer", "computer");
+    writeSystemShortcut(kComputerShortcut, tr("Computer"), "computer");
 }
 
 void DesktopWindow::createNetworkShortcut() {
-    createLinkShortcut("network.desktop", tr("Network"), QStringLiteral("network:///"), "folder-network", "network");
+    writeSystemShortcut(kNetworkShortcut, tr("Network"), "folder-network");
 }
 
 void DesktopWindow::createTrashMonitor() {
@@ -1169,43 +1203,32 @@ void DesktopWindow::updateTrashIcon() {
 }
 
 bool DesktopWindow::isManagedShortcut(const std::shared_ptr<const Fm::FileInfo>& file, QString* outMarker) const {
-    if(!file || !file->isDesktopEntry()) {
+    if(!file || !file->isShortcut()) {
         return false;
     }
-    const auto local = file->path().localPath();
-    if(!local) {
-        return false;
-    }
-    const QString marker = readKeyFileString(local.get(), kShortcutMarkerKey);
-    if(marker == QLatin1String("trash")
-       || marker == QLatin1String("home")
-       || marker == QLatin1String("computer")
-       || marker == QLatin1String("network")) {
-        if(outMarker) {
-            *outMarker = marker;
-        }
-        return true;
-    }
-    return false;
-}
-
-bool DesktopWindow::isTrashCan(const std::shared_ptr<const Fm::FileInfo>& file) const {
-    QString marker;
-    if(isManagedShortcut(file, &marker) && marker == QLatin1String("trash")) {
-        return true;
-    }
-    if(file && file->isDesktopEntry() && trashMonitor_ && file->name() == "trash-can.desktop") {
-        const auto local = file->path().localPath();
-        if(local && readKeyFileString(local.get(), "URL") == QLatin1String("trash:///")) {
+    for(const SystemShortcut* shortcut : {&kTrashShortcut, &kHomeShortcut, &kComputerShortcut, &kNetworkShortcut}) {
+        if(file->name() == shortcut->fileName) {
+            const auto marker = QLatin1String(shortcut->marker);
+            if(!matchesManagedLink(file, kShortcutMarkerKey, marker, shortcut->uri())) {
+                return false;
+            }
+            if(outMarker) {
+                *outMarker = marker;
+            }
             return true;
         }
     }
     return false;
 }
 
+bool DesktopWindow::isTrashCan(const std::shared_ptr<const Fm::FileInfo>& file) const {
+    QString marker;
+    return isManagedShortcut(file, &marker) && marker == QLatin1String(kTrashShortcut.marker);
+}
+
 std::optional<MountedVolumeInfo> DesktopWindow::volumeForFile(
     const std::shared_ptr<const Fm::FileInfo>& file) const {
-    if(!file || !file->isDesktopEntry()) {
+    if(!file || !file->isDesktopEntry() || !file->isShortcut() || file->isSymlink()) {
         return std::nullopt;
     }
     const QString qName = QString::fromStdString(file->name());
@@ -1213,7 +1236,11 @@ std::optional<MountedVolumeInfo> DesktopWindow::volumeForFile(
         return std::nullopt;
     }
     auto* app = static_cast<Application*>(qApp);
-    return app ? app->volumeSource().findByFileName(qName) : std::nullopt;
+    auto volume = app ? app->volumeSource().findByFileName(qName) : std::nullopt;
+    if(volume && file->target() == volume->rootUri.toStdString()) {
+        return volume;
+    }
+    return std::nullopt;
 }
 
 void DesktopWindow::showVolumeProperties(
@@ -1252,40 +1279,6 @@ void DesktopWindow::handleDropOntoVolume(
     else {
         // Match macOS Finder external-volume drop semantics: copy by default.
         Fm::FileOperation::copyFiles(paths, dest, this);
-    }
-}
-
-void DesktopWindow::trustOurDesktopShortcut(const std::shared_ptr<const Fm::FileInfo>& file) const {
-    if(!file || file->isTrustable()) {
-        return;
-    }
-    const QString qName = QString::fromStdString(file->name());
-    if(VolumeClassifier::isVolumeShortcutFileName(qName)) {
-        const auto local = file->path().localPath();
-        auto* app = static_cast<Application*>(qApp);
-        if(local && app) {
-            const QString url = readKeyFileString(local.get(), "URL");
-            if(app->volumeSource().isActiveVolumeShortcut(qName, url)) {
-                file->setTrustable(true);
-            }
-        }
-        return;
-    }
-    QString marker;
-    if(!isManagedShortcut(file, &marker)) {
-        return;
-    }
-    const auto local = file->path().localPath();
-    if(!local) {
-        return;
-    }
-    const QString url = readKeyFileString(local.get(), "URL");
-    const QString homeUri = QString::fromUtf8(Fm::FilePath::homeDir().uri().get());
-    if((marker == QLatin1String("trash") && url == QLatin1String("trash:///"))
-       || (marker == QLatin1String("computer") && url == QLatin1String("computer:///"))
-       || (marker == QLatin1String("network") && url == QLatin1String("network:///"))
-       || (marker == QLatin1String("home") && url == homeUri)) {
-        file->setTrustable(true);
     }
 }
 
@@ -1402,7 +1395,7 @@ void DesktopWindow::onFileClicked(int type, const std::shared_ptr<const Fm::File
             }
             addMoveToDisplaySubmenu(menu, {QString::fromStdString(fileInfo->name())});
 
-            if(marker == QLatin1String("trash")) {
+            if(marker == QLatin1String(kTrashShortcut.marker)) {
                 menu->addSeparator();
                 QAction* emptyAct = menu->addAction(QIcon::fromTheme(QStringLiteral("trash-empty")), tr("Empty Trash"));
                 if(readTrashIconIsEmpty(fileInfo)) {
@@ -2691,7 +2684,6 @@ void DesktopWindow::onCreatingShortcut() {
     auto* dlg = new DesktopEntryDialog(this);
     dlg->setAttribute(Qt::WA_DeleteOnClose);
     connect(dlg, &DesktopEntryDialog::desktopEntryCreated, this, [this](const Fm::FilePath&, const QString& name) {
-        filesToTrust_.append(name);
         if(auto* app = static_cast<Application*>(qApp);
            app && !screenName_.isEmpty() && app->settings().multiScreenPolicy() == MultiScreenPolicy::Independent) {
             app->screenAssignments().assignFile(name, screenName_);
@@ -2938,14 +2930,6 @@ void DesktopWindow::relayoutItems() {
             }
             const std::string name = file->name();
             const QString qName = QString::fromStdString(name);
-            if(filesToTrust_.contains(qName)) {
-                file->setTrustable(true);
-                filesToTrust_.removeAll(qName);
-            }
-            else if(file->isDesktopEntry()) {
-                trustOurDesktopShortcut(file);
-            }
-
             const QVariant sizeHint = idx.data(Qt::SizeHintRole);
             const int visualWidth = sizeHint.isValid() ? sizeHint.toSize().width() : cfg.cellSize.width();
             const bool isVol = volumeForFile(file).has_value();
@@ -3074,15 +3058,6 @@ void DesktopWindow::relayoutItems() {
                 continue;
             }
             const std::string name = file->name();
-            const QString qName = QString::fromStdString(name);
-            if(filesToTrust_.contains(qName)) {
-                file->setTrustable(true);
-                filesToTrust_.removeAll(qName);
-            }
-            else if(file->isDesktopEntry()) {
-                trustOurDesktopShortcut(file);
-            }
-
             const QVariant sizeHint = idx.data(Qt::SizeHintRole);
             const int visualWidth = sizeHint.isValid() ? sizeHint.toSize().width() : cfg.cellSize.width();
             LayoutItem item{name, visualWidth};

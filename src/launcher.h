@@ -16,6 +16,7 @@
 #include <QStringList>
 
 #include <cstdint>
+#include <functional>
 #include <libfm-qt6/filelauncher.h>
 
 class QWidget;
@@ -34,7 +35,7 @@ struct FolderLaunchOptions {
 // file manager because noctalia-desktop intentionally omits built-in file browsing windows.
 class ExternalLauncher : public Fm::FileLauncher {
 public:
-    ExternalLauncher();
+    explicit ExternalLauncher(std::function<bool(const Fm::FileInfoPtr&)> isManagedLink);
     ~ExternalLauncher() override;
 
     void setFileManagerOverride(const QString& command) { fileManagerOverride_ = command.trimmed(); }
@@ -49,6 +50,7 @@ public:
 
 protected:
     bool openFolder(GAppLaunchContext* ctx, const Fm::FileInfoList& folderInfos, Fm::GErrorPtr& err) override;
+    ExecAction askExecFile(const Fm::FileInfoPtr& file) override;
 
 private:
     static bool launchUrisWithToken(
@@ -59,6 +61,7 @@ private:
     static QString resolveTargetAppId(const QString& fileManagerOverride);
     static bool isSelfDesktopId(const char* appId);
 
+    std::function<bool(const Fm::FileInfoPtr&)> isManagedLink_;
     QString fileManagerOverride_;
     QPointer<QWidget> sourceWidget_;
 };

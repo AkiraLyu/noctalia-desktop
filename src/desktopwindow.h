@@ -197,12 +197,6 @@ private:
     void applyShortcuts();
 
     void updateShortcutsFromSettings(const Settings& settings, bool allowShortcutRemoval);
-    void createLinkShortcut(
-        const char* fileName,
-        const QString& displayName,
-        const QString& url,
-        const char* iconName,
-        const char* marker);
     void createTrashShortcut(int items);
     void createHomeShortcut();
     void createComputerShortcut();
@@ -216,7 +210,6 @@ private:
         GFile* other,
         GFileMonitorEvent evt,
         DesktopWindow* pThis);
-    void trustOurDesktopShortcut(const std::shared_ptr<const Fm::FileInfo>& file) const;
     bool isManagedShortcut(const std::shared_ptr<const Fm::FileInfo>& file, QString* outMarker = nullptr) const;
     bool isTrashCan(const std::shared_ptr<const Fm::FileInfo>& file) const;
     std::optional<MountedVolumeInfo> volumeForFile(const std::shared_ptr<const Fm::FileInfo>& file) const;
@@ -311,7 +304,6 @@ private:
     bool springPulseOn_;
     std::uint32_t dragStartInputSerial_;
     QRect dropRect_;
-    QStringList filesToTrust_;
 };
 
 } // namespace NoctaliaDesktop
