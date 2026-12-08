@@ -9,12 +9,12 @@
 
 #include "volumesource.h"
 
+#include "managedshortcut.h"
+
 #include <QDir>
-#include <QFile>
 #include <QIcon>
 #include <QMessageBox>
 #include <QPointer>
-#include <QSaveFile>
 #include <QTimer>
 #include <QWidget>
 
@@ -209,16 +209,6 @@ void VolumeSource::configure(const VolumeFilter& filter, const QString& desktopD
     sync();
 }
 
-bool VolumeSource::isManagedVolumeFile(const QString& fullPath) {
-    GKeyFile* kf = g_key_file_new();
-    bool managed = false;
-    if(g_key_file_load_from_file(kf, fullPath.toUtf8().constData(), G_KEY_FILE_NONE, nullptr)) {
-        managed = g_key_file_has_key(kf, "Desktop Entry", VolumeClassifier::kVolumeMarkerKey, nullptr) != FALSE;
-    }
-    g_key_file_free(kf);
-    return managed;
-}
-
 void VolumeSource::pruneOrphans(const QString& dir, const QHash<QString, MountedVolumeInfo>& keepByFile) const {
     if(dir.isEmpty()) {
         return;
@@ -229,43 +219,26 @@ void VolumeSource::pruneOrphans(const QString& dir, const QHash<QString, Mounted
     }
     const QStringList entries = desktopDir.entryList(
         {QStringLiteral("noctalia-vol-*.desktop")},
-        QDir::Files | QDir::NoDotAndDotDot);
+        QDir::Files | QDir::NoSymLinks);
     for(const QString& fileName : entries) {
-        if(!VolumeClassifier::isVolumeShortcutFileName(fileName) || keepByFile.contains(fileName)) {
+        if(keepByFile.contains(fileName)) {
             continue;
         }
         const QString fullPath = desktopDir.filePath(fileName);
-        if(isManagedVolumeFile(fullPath)) {
-            QFile::remove(fullPath);
+        const auto shortcut = readManagedShortcut(fullPath, VolumeClassifier::kVolumeMarkerKey);
+        if(shortcut && shortcut->marker == shortcut->uri
+           && fileName == VolumeClassifier::shortcutFileNameForUri(shortcut->uri)) {
+            removeManagedShortcut(fullPath, VolumeClassifier::kVolumeMarkerKey, shortcut->marker, shortcut->uri);
         }
     }
-}
-
-bool VolumeSource::writeShortcutIfChanged(const QString& dir, const MountedVolumeInfo& info) const {
-    const QString fullPath = dir + QLatin1Char('/') + info.fileName;
-    const QByteArray desired = buildDesktopLinkBytes(info);
-    if(desired.isEmpty()) {
-        return false;
-    }
-
-    QFile existing(fullPath);
-    if(existing.exists() && existing.open(QIODevice::ReadOnly)) {
-        if(existing.readAll() == desired) {
-            return false;
-        }
-    }
-
-    QSaveFile out(fullPath);
-    if(!out.open(QIODevice::WriteOnly)) {
-        return false;
-    }
-    out.write(desired);
-    return out.commit();
 }
 
 void VolumeSource::sync() {
     if(desktopDir_.isEmpty() || !QDir(desktopDir_).exists()) {
-        activeByFile_.clear();
+        if(!activeByFile_.isEmpty()) {
+            activeByFile_.clear();
+            Q_EMIT volumesChanged();
+        }
         return;
     }
 
@@ -303,24 +276,21 @@ void VolumeSource::sync() {
         }
     }
 
-    bool changed = (next.size() != activeByFile_.size());
-    for(auto it = next.constBegin(); it != next.constEnd(); ++it) {
-        if(writeShortcutIfChanged(desktopDir_, it.value())) {
-            changed = true;
-        }
-        auto prevIt = activeByFile_.constFind(it.key());
-        if(prevIt == activeByFile_.constEnd()
-           || prevIt->displayName != it->displayName
-           || prevIt->canEject != it->canEject
-           || prevIt->canUnmount != it->canUnmount
-           || prevIt->iconName != it->iconName) {
-            changed = true;
+    const QDir desktopDir(desktopDir_);
+    QHash<QString, MountedVolumeInfo> published;
+    bool filesChanged = false;
+    for(const auto& volume : std::as_const(next)) {
+        const auto result = writeManagedShortcut(desktopDir.filePath(volume.fileName), VolumeClassifier::kVolumeMarkerKey,
+                                                 volume.rootUri, volume.rootUri, buildDesktopLinkBytes(volume));
+        if(result != ShortcutWriteResult::Failed) {
+            published.insert(volume.fileName, volume);
+            filesChanged |= (result == ShortcutWriteResult::Updated);
         }
     }
 
     pruneOrphans(desktopDir_, next);
-    activeByFile_ = std::move(next);
-
+    const bool changed = filesChanged || published != activeByFile_;
+    activeByFile_ = std::move(published);
     if(changed) {
         Q_EMIT volumesChanged();
     }

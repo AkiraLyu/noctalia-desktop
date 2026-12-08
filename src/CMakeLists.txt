@@ -131,6 +131,8 @@ set(NOCTALIA_DESKTOP_SRCS
     widgettracker.h
     volumesource.cpp
     volumesource.h
+    managedshortcut.cpp
+    managedshortcut.h
     screenassignments.cpp
     screenassignments.h
     stackproxymodel.cpp

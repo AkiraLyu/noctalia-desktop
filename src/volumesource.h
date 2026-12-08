@@ -71,6 +71,8 @@ struct MountedVolumeInfo {
     VolumeCategory category = VolumeCategory::Ignored;
     bool canEject = false;
     bool canUnmount = false;
+
+    bool operator==(const MountedVolumeInfo& other) const = default;
 };
 
 // Pure classification and deterministic filename helpers (unit-testable without GIO).
@@ -117,9 +119,6 @@ private:
     void ensureMonitor();
     void scheduleSync();
     void pruneOrphans(const QString& dir, const QHash<QString, MountedVolumeInfo>& keepByFile) const;
-    bool writeShortcutIfChanged(const QString& dir, const MountedVolumeInfo& info) const;
-
-    static bool isManagedVolumeFile(const QString& fullPath);
     static void onMountSignal(GVolumeMonitor* monitor, GMount* mount, VolumeSource* self);
 
     VolumeFilter filter_;

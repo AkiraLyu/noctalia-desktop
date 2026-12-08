@@ -66,3 +66,13 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
 endif()
 
 add_test(NAME phase5 COMMAND test_phase5)
+
+add_executable(test_managedshortcut
+    test_managedshortcut.cpp
+    ../src/managedshortcut.cpp
+)
+
+target_include_directories(test_managedshortcut PRIVATE ../src)
+target_link_libraries(test_managedshortcut PRIVATE Qt6::Core fm-qt6)
+
+add_test(NAME managed_shortcuts COMMAND test_managedshortcut)
