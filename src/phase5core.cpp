@@ -34,6 +34,40 @@ bool matchesColorAlias(const QString& lowered, const QString& canonicalLower, co
 
 } // namespace
 
+Qt::DropAction fileDropAction(
+    FileDropTarget target,
+    Qt::DropActions offered,
+    Qt::DropAction current,
+    Qt::KeyboardModifiers modifiers) {
+    Qt::DropActions supported = Qt::MoveAction;
+    if(target != FileDropTarget::Trash) {
+        supported |= Qt::CopyAction;
+    }
+    if(target == FileDropTarget::Folder) {
+        supported |= Qt::LinkAction;
+    }
+
+    Qt::DropAction requested = current;
+    if(target == FileDropTarget::Volume) {
+        requested = Qt::CopyAction;
+    }
+    else if(target == FileDropTarget::Trash) {
+        requested = Qt::MoveAction;
+    }
+
+    const bool control = modifiers.testFlag(Qt::ControlModifier);
+    const bool shift = modifiers.testFlag(Qt::ShiftModifier);
+    if(control) {
+        requested = shift ? Qt::LinkAction : Qt::CopyAction;
+    }
+    else if(shift) {
+        requested = Qt::MoveAction;
+    }
+
+    const Qt::DropActions allowed = offered & supported;
+    return requested != Qt::IgnoreAction && allowed.testFlag(requested) ? requested : Qt::IgnoreAction;
+}
+
 QString ScreenAssignmentResolver::policyToString(MultiScreenPolicy policy) {
     switch(policy) {
     case MultiScreenPolicy::PrimaryOnly:

@@ -18,6 +18,18 @@
 
 namespace NoctaliaDesktop {
 
+enum class FileDropTarget {
+    Folder,
+    Volume,
+    Trash
+};
+
+Qt::DropAction fileDropAction(
+    FileDropTarget target,
+    Qt::DropActions offered,
+    Qt::DropAction current,
+    Qt::KeyboardModifiers modifiers);
+
 enum class MultiScreenPolicy {
     Independent, // Each file belongs exclusively to one display; disconnected displays fall back to primary
     PrimaryOnly, // All desktop icons appear only on the primary display

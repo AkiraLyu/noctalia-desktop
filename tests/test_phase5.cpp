@@ -33,6 +33,33 @@ void check(bool cond, const char* expr, int line) {
 
 #define CHECK(expr) check((expr), #expr, __LINE__)
 
+void testDropActionNegotiation() {
+    constexpr auto copyMove = Qt::CopyAction | Qt::MoveAction;
+    constexpr auto all = copyMove | Qt::LinkAction;
+    constexpr auto linkModifiers = Qt::ControlModifier | Qt::ShiftModifier;
+
+    CHECK(fileDropAction(FileDropTarget::Folder, Qt::CopyAction, Qt::CopyAction, Qt::NoModifier) == Qt::CopyAction);
+    CHECK(fileDropAction(FileDropTarget::Folder, all, Qt::CopyAction, Qt::NoModifier) == Qt::CopyAction);
+    CHECK(fileDropAction(FileDropTarget::Folder, all, Qt::MoveAction, Qt::NoModifier) == Qt::MoveAction);
+    CHECK(fileDropAction(FileDropTarget::Folder, all, Qt::CopyAction, Qt::ShiftModifier) == Qt::MoveAction);
+    CHECK(fileDropAction(FileDropTarget::Folder, all, Qt::MoveAction, Qt::ControlModifier) == Qt::CopyAction);
+    CHECK(fileDropAction(FileDropTarget::Folder, all, Qt::CopyAction, linkModifiers) == Qt::LinkAction);
+    CHECK(fileDropAction(FileDropTarget::Folder, Qt::CopyAction, Qt::CopyAction, Qt::ShiftModifier) == Qt::IgnoreAction);
+    CHECK(fileDropAction(FileDropTarget::Folder, Qt::MoveAction, Qt::MoveAction, Qt::ControlModifier) == Qt::IgnoreAction);
+    CHECK(fileDropAction(FileDropTarget::Folder, copyMove, Qt::CopyAction, linkModifiers) == Qt::IgnoreAction);
+    CHECK(fileDropAction(FileDropTarget::Folder, all, Qt::TargetMoveAction, Qt::NoModifier) == Qt::IgnoreAction);
+
+    CHECK(fileDropAction(FileDropTarget::Volume, copyMove, Qt::MoveAction, Qt::NoModifier) == Qt::CopyAction);
+    CHECK(fileDropAction(FileDropTarget::Volume, copyMove, Qt::CopyAction, Qt::ShiftModifier) == Qt::MoveAction);
+    CHECK(fileDropAction(FileDropTarget::Volume, Qt::CopyAction, Qt::CopyAction, Qt::ShiftModifier) == Qt::IgnoreAction);
+    CHECK(fileDropAction(FileDropTarget::Volume, Qt::MoveAction, Qt::MoveAction, Qt::NoModifier) == Qt::IgnoreAction);
+    CHECK(fileDropAction(FileDropTarget::Volume, all, Qt::LinkAction, linkModifiers) == Qt::IgnoreAction);
+
+    CHECK(fileDropAction(FileDropTarget::Trash, copyMove, Qt::CopyAction, Qt::NoModifier) == Qt::MoveAction);
+    CHECK(fileDropAction(FileDropTarget::Trash, Qt::CopyAction, Qt::CopyAction, Qt::NoModifier) == Qt::IgnoreAction);
+    CHECK(fileDropAction(FileDropTarget::Trash, all, Qt::MoveAction, Qt::ControlModifier) == Qt::IgnoreAction);
+}
+
 void testPolicyStringRoundTrip() {
     CHECK(ScreenAssignmentResolver::policyToString(MultiScreenPolicy::Independent) == QLatin1String("independent"));
     CHECK(ScreenAssignmentResolver::policyToString(MultiScreenPolicy::PrimaryOnly) == QLatin1String("primary-only"));
@@ -465,6 +492,7 @@ void testTemplateLabelUtils() {
 } // namespace
 
 int main() {
+    testDropActionNegotiation();
     testPolicyStringRoundTrip();
     testMultiScreenVisibility();
     testUniqueFolderName();

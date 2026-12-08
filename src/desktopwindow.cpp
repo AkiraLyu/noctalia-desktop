@@ -73,6 +73,7 @@
 #include <memory>
 #include <set>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 #include <libfm-qt6/core/fileinfo.h>
@@ -214,6 +215,19 @@ constexpr int kTrashUpdateDebounceMs = 250;
 constexpr int kDirtyPadPx = 6;
 constexpr int kMaxFullDragPixmapExtent = 560;
 constexpr int kMaxFullDragPixmapItems = 12;
+
+Qt::DropAction fileDropAction(const QDropEvent& event, FileDropTarget target) {
+    return NoctaliaDesktop::fileDropAction(target, event.possibleActions(), event.dropAction(), event.modifiers());
+}
+
+void respondToDrop(QDropEvent* event, Qt::DropAction action) {
+    event->setDropAction(action);
+    event->setAccepted(action != Qt::IgnoreAction);
+}
+
+Qt::DropAction moveDropAction(const QDropEvent& event) {
+    return event.possibleActions().testFlag(Qt::MoveAction) ? Qt::MoveAction : Qt::IgnoreAction;
+}
 
 using KeyFilePtr = std::unique_ptr<GKeyFile, decltype(&g_key_file_unref)>;
 
@@ -1265,20 +1279,26 @@ void DesktopWindow::showVolumeProperties(
     job->runAsync();
 }
 
-void DesktopWindow::handleDropOntoVolume(
-    const MountedVolumeInfo& vol,
-    const Fm::FilePathList& paths,
-    Qt::KeyboardModifiers modifiers) {
-    if(paths.empty() || vol.rootUri.isEmpty()) {
-        return;
-    }
-    const Fm::FilePath dest = Fm::FilePath::fromUri(vol.rootUri.toUtf8().constData());
-    if(modifiers.testFlag(Qt::ShiftModifier)) {
-        Fm::FileOperation::moveFiles(paths, dest, this);
-    }
-    else {
-        // Match macOS Finder external-volume drop semantics: copy by default.
-        Fm::FileOperation::copyFiles(paths, dest, this);
+void DesktopWindow::dropFiles(
+    QDropEvent* event,
+    Fm::FilePathList paths,
+    const Fm::FilePath& destination,
+    FileDropTarget target) {
+    const auto action = paths.empty() || !destination.isValid() ? Qt::IgnoreAction : fileDropAction(*event, target);
+    respondToDrop(event, action);
+    clearDropIndicator();
+    switch(action) {
+    case Qt::CopyAction:
+        Fm::FileOperation::copyFiles(std::move(paths), destination, this);
+        break;
+    case Qt::MoveAction:
+        Fm::FileOperation::moveFiles(std::move(paths), destination, this);
+        break;
+    case Qt::LinkAction:
+        Fm::FileOperation::symlinkFiles(std::move(paths), destination, this);
+        break;
+    default:
+        break;
     }
 }
 
@@ -4080,12 +4100,14 @@ bool DesktopWindow::eventFilter(QObject* watched, QEvent* event) {
 
 void DesktopWindow::childDragMoveEvent(QDragMoveEvent* e) {
     const LayoutConfig cfg = buildLayoutConfig(getDesktopScreen());
+    const bool freePlacement = isFreePlacementActive();
     auto* app = static_cast<Application*>(qApp);
     DesktopWindow* sourceWin = app ? app->desktopWindowForView(e->source()) : nullptr;
     const bool crossScreenInternal = (sourceWin && sourceWin != this);
 
     bool isTrash = false;
     bool dragOnSelf = false;
+    std::optional<Qt::DropAction> targetAction;
     const QRect oldDropRect = dropRect_;
     dropRect_ = QRect();
 
@@ -4099,26 +4121,38 @@ void DesktopWindow::childDragMoveEvent(QDragMoveEvent* e) {
         if(!dragOnSelf) {
             if(isTrash) {
                 dropRect_ = listView_->rectForIndex(dropIndex);
+                targetAction = fileDropAction(*e, FileDropTarget::Trash);
             }
             else if(dropIndex.model()) {
                 const QVariant data = dropIndex.model()->data(dropIndex, Fm::FolderModel::Role::FileInfoRole);
                 const auto info = data.value<std::shared_ptr<const Fm::FileInfo>>();
-                if(info && (info->isDir() || volumeForFile(info).has_value())) {
+                if(volumeForFile(info).has_value()) {
                     dropRect_ = listView_->rectForIndex(dropIndex);
+                    targetAction = fileDropAction(*e, FileDropTarget::Volume);
+                }
+                else if(info && info->isDir()) {
+                    dropRect_ = listView_->rectForIndex(dropIndex);
+                    if(freePlacement) {
+                        targetAction = info->isWritableDirectory() && info->isWritable()
+                                           ? fileDropAction(*e, FileDropTarget::Folder)
+                                           : Qt::IgnoreAction;
+                    }
                 }
             }
         }
     }
 
-    updateSpringLoadTarget(dropIndex, isTrash, dragOnSelf);
+    if(targetAction) {
+        respondToDrop(e, *targetAction);
+        if(*targetAction == Qt::IgnoreAction) {
+            dropRect_ = QRect();
+        }
+    }
+    else if(e->modifiers() == Qt::NoModifier && (crossScreenInternal || (freePlacement && e->source() == listView_))) {
+        respondToDrop(e, moveDropAction(*e));
+    }
 
-    if(crossScreenInternal && e->modifiers() == Qt::NoModifier) {
-        e->setDropAction(Qt::MoveAction);
-        e->accept();
-    }
-    else if(isFreePlacementActive() && e->source() == listView_) {
-        e->accept();
-    }
+    updateSpringLoadTarget(dropIndex, isTrash, dragOnSelf || targetAction == Qt::IgnoreAction);
 
     if(oldDropRect != dropRect_) {
         updateViewportForRect(oldDropRect.isNull() ? dropRect_ : (dropRect_.isNull() ? oldDropRect : oldDropRect.united(dropRect_)));
@@ -4662,6 +4696,11 @@ void DesktopWindow::paintDropIndicator(QPainter* existingPainter) {
     drawRing(&painter);
 }
 
+void DesktopWindow::clearDropIndicator() {
+    const QRect previous = std::exchange(dropRect_, QRect());
+    updateViewportForRect(previous);
+}
+
 void DesktopWindow::childDropEvent(QDropEvent* e) {
     cancelSpringLoad();
     dragStartInputSerial_ = 0;
@@ -4703,11 +4742,12 @@ void DesktopWindow::childDropEvent(QDropEvent* e) {
                 }
             }
             if(!draggedNames.isEmpty()) {
-                e->setDropAction(Qt::MoveAction);
-                e->accept();
-                const QRect prevDrop = dropRect_;
-                dropRect_ = QRect();
-                updateViewportForRect(prevDrop);
+                const auto action = moveDropAction(*e);
+                respondToDrop(e, action);
+                clearDropIndicator();
+                if(action == Qt::IgnoreAction) {
+                    return;
+                }
 
                 const Settings& settings = app->settings();
                 if(settings.multiScreenPolicy() == MultiScreenPolicy::Independent && !screenName_.isEmpty()) {
@@ -4801,21 +4841,20 @@ void DesktopWindow::childDropEvent(QDropEvent* e) {
                                     trashPaths.push_back(item->path());
                                 }
                             }
-                            if(!trashPaths.empty() || !ejectUris.isEmpty()) {
-                                e->accept();
-                                auto* app = static_cast<Application*>(qApp);
-                                if(!trashPaths.empty()) {
-                                    Fm::FileOperation::trashFiles(trashPaths, app->settings().confirmTrash(), this);
-                                }
-                                for(const QString& uri : std::as_const(ejectUris)) {
-                                    app->volumeSource().ejectOrUnmount(uri, this);
-                                }
-                                QTimer::singleShot(0, listView_, [this] {
-                                    dropRect_ = QRect();
-                                    listView_->viewport()->update();
-                                });
+                            const auto action = trashPaths.empty() && ejectUris.isEmpty()
+                                                    ? Qt::IgnoreAction : fileDropAction(*e, FileDropTarget::Trash);
+                            respondToDrop(e, action);
+                            clearDropIndicator();
+                            if(action == Qt::IgnoreAction) {
                                 return;
                             }
+                            for(const QString& uri : std::as_const(ejectUris)) {
+                                app->volumeSource().ejectOrUnmount(uri, this);
+                            }
+                            if(!trashPaths.empty()) {
+                                Fm::FileOperation::trashFiles(trashPaths, app->settings().confirmTrash(), this);
+                            }
+                            return;
                         }
                         if(const auto vol = volumeForFile(file); vol.has_value()) {
                             const auto selFiles = selectedFiles();
@@ -4826,15 +4865,9 @@ void DesktopWindow::childDropEvent(QDropEvent* e) {
                                     paths.push_back(item->path());
                                 }
                             }
-                            if(!paths.empty()) {
-                                e->accept();
-                                handleDropOntoVolume(*vol, paths, e->modifiers());
-                                QTimer::singleShot(0, listView_, [this] {
-                                    dropRect_ = QRect();
-                                    listView_->viewport()->update();
-                                });
-                                return;
-                            }
+                            dropFiles(e, std::move(paths), Fm::FilePath::fromUri(vol->rootUri.toUtf8().constData()),
+                                      FileDropTarget::Volume);
+                            return;
                         }
                         moveItem = true;
                     }
@@ -4847,8 +4880,12 @@ void DesktopWindow::childDropEvent(QDropEvent* e) {
     }
 
     if(moveItem) {
-        e->accept();
-        dropRect_ = QRect();
+        const auto action = moveDropAction(*e);
+        respondToDrop(e, action);
+        clearDropIndicator();
+        if(action == Qt::IgnoreAction) {
+            return;
+        }
         const bool usedGrabOffset = hasDragGrabOffset_;
         const QPoint grabOffset = dragGrabOffset_;
         hasDragGrabOffset_ = false;
@@ -5007,15 +5044,9 @@ void DesktopWindow::childDropEvent(QDropEvent* e) {
                         paths.push_back(Fm::FilePath::fromUri(uri.toUtf8().constData()));
                     }
                 }
-                if(!paths.empty()) {
-                    e->accept();
-                    handleDropOntoVolume(*vol, paths, e->modifiers());
-                    QTimer::singleShot(0, listView_, [this] {
-                        dropRect_ = QRect();
-                        listView_->viewport()->update();
-                    });
-                    return;
-                }
+                dropFiles(e, std::move(paths), Fm::FilePath::fromUri(vol->rootUri.toUtf8().constData()),
+                          FileDropTarget::Volume);
+                return;
             }
         }
     }
@@ -5028,16 +5059,14 @@ void DesktopWindow::childDropEvent(QDropEvent* e) {
                 paths.push_back(Fm::FilePath::fromUri(uri.toUtf8().constData()));
             }
         }
-        if(!paths.empty()) {
-            e->accept();
+        const auto action = paths.empty() ? Qt::IgnoreAction : fileDropAction(*e, FileDropTarget::Trash);
+        respondToDrop(e, action);
+        clearDropIndicator();
+        if(action == Qt::MoveAction) {
             const Settings& s = static_cast<Application*>(qApp)->settings();
             Fm::FileOperation::trashFiles(paths, s.confirmTrash(), this);
-            QTimer::singleShot(0, listView_, [this] {
-                dropRect_ = QRect();
-                listView_->viewport()->update();
-            });
-            return;
         }
+        return;
     }
 
     // Handle direct drops onto overlapping folders in Free mode using z-ordered hit-testing
@@ -5047,6 +5076,11 @@ void DesktopWindow::childDropEvent(QDropEvent* e) {
             const bool internal = (e->source() == listView_);
             const bool ontoSelected = internal && selectionModel() && selectionModel()->isSelected(dropIndex);
             if(!ontoSelected) {
+                if(!targetDir->isWritableDirectory() || !targetDir->isWritable()) {
+                    respondToDrop(e, Qt::IgnoreAction);
+                    clearDropIndicator();
+                    return;
+                }
                 Fm::FilePathList srcPaths;
                 if(internal) {
                     const auto selFiles = selectedFiles();
@@ -5067,22 +5101,8 @@ void DesktopWindow::childDropEvent(QDropEvent* e) {
                         }
                     }
                 }
-                if(!srcPaths.empty()) {
-                    e->accept();
-                    const Qt::KeyboardModifiers mods = e->modifiers();
-                    if(mods.testFlag(Qt::ControlModifier) && mods.testFlag(Qt::ShiftModifier)) {
-                        Fm::FileOperation::symlinkFiles(srcPaths, targetDir->path(), this);
-                    }
-                    else if(mods.testFlag(Qt::ControlModifier)) {
-                        Fm::FileOperation::copyFiles(srcPaths, targetDir->path(), this);
-                    }
-                    else {
-                        Fm::FileOperation::moveFiles(srcPaths, targetDir->path(), this);
-                    }
-                    QTimer::singleShot(0, listView_, [this] {
-                        dropRect_ = QRect();
-                        listView_->viewport()->update();
-                    });
+                if(internal || mimeData->hasUrls()) {
+                    dropFiles(e, std::move(srcPaths), targetDir->path(), FileDropTarget::Folder);
                     return;
                 }
             }

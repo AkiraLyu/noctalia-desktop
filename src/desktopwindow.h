@@ -59,6 +59,7 @@ class DesktopItemDelegate;
 class DesktopStackProxyModel;
 class QuickLookDialog;
 class Settings;
+enum class FileDropTarget;
 
 class DesktopWindow : public DesktopView {
     Q_OBJECT
@@ -214,7 +215,8 @@ private:
     bool isTrashCan(const std::shared_ptr<const Fm::FileInfo>& file) const;
     std::optional<MountedVolumeInfo> volumeForFile(const std::shared_ptr<const Fm::FileInfo>& file) const;
     void showVolumeProperties(const MountedVolumeInfo& vol, const std::shared_ptr<const Fm::FileInfo>& fallbackFile);
-    void handleDropOntoVolume(const MountedVolumeInfo& vol, const Fm::FilePathList& paths, Qt::KeyboardModifiers modifiers);
+    void dropFiles(QDropEvent* event, Fm::FilePathList paths, const Fm::FilePath& destination, FileDropTarget target);
+    void clearDropIndicator();
 
     QModelIndex navigateWithKey(int key, Qt::KeyboardModifiers modifiers, const QModelIndex& start = QModelIndex());
     QModelIndex indexForPos(bool* isTrash, const QPoint& pos, const LayoutConfig& layoutCfg) const;
